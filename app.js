@@ -2058,6 +2058,17 @@
   }
 
   function startWorkout(routine) {
+    // With the workout minimizable, starting a new one from Home/the FAB
+    // would silently overwrite the one in progress — ask first.
+    if (state.activeWorkout && state.activeWorkout.exercises.some((e) => e.sets.some((s) => s.completed))) {
+      showConfirm(`"${state.activeWorkout.name}" has logged sets that will be lost.`, { title: "Workout in progress", danger: true, okLabel: "Discard & start new", cancelLabel: "Resume current" })
+        .then((ok) => {
+          if (!ok) { navigate("workout-active"); return; }
+          state.activeWorkout = null;
+          startWorkout(routine);
+        });
+      return;
+    }
     const exercises = routine
       ? routine.exercises.map((re) => {
           normalizeRoutineExercise(re);
@@ -2335,6 +2346,58 @@
     initEffortRing(document.getElementById("effort-ring"));
   }
 
+  // ---------- Minimized workout bar ----------
+  // Spotify-style "now playing" bar: while a workout is in progress and
+  // you're on any screen other than the workout itself, a compact bar sits
+  // above the tab bar (or at the bottom edge on non-tab screens). Tap it to
+  // jump back in. The workout keeps living in state.activeWorkout the whole
+  // time — minimizing is just navigation, nothing is paused or saved
+  // differently. While shown, the rest timer's countdown is mirrored into
+  // the bar and the full-width rest bar is hidden so they don't stack.
+  const workoutMiniEl = document.getElementById("workout-mini");
+  const MINI_HIDDEN_ROUTES = ["workout-active", "workout-complete", "cardio-active"];
+
+  function workoutMiniProgress(w) {
+    let done = 0, total = 0, current = null;
+    for (const ex of w.exercises) {
+      for (const st of ex.sets) {
+        total++;
+        if (st.completed) done++;
+        else if (!current) current = ex;
+      }
+    }
+    return { done, total, current };
+  }
+
+  function updateWorkoutMini(route, isTabRoute) {
+    const w = state.activeWorkout;
+    const show = !!w && !MINI_HIDDEN_ROUTES.includes(route);
+    document.body.classList.toggle("has-workout-mini", show);
+    document.body.classList.toggle("workout-mini-notab", show && !isTabRoute);
+    if (!show) { workoutMiniEl.classList.add("hidden"); return; }
+    const { done, total, current } = workoutMiniProgress(w);
+    const elapsed = fmtTime((Date.now() - new Date(w.startedAt).getTime()) / 1000);
+    const sub = total === 0 ? "No exercises yet"
+      : done === total ? "All sets done — tap to finish"
+      : `${current ? escapeHtml(current.name) + " · " : ""}${done}/${total} sets`;
+    const pct = total ? Math.round(100 * done / total) : 0;
+    workoutMiniEl.innerHTML = `
+      <div class="wm-progress"><div class="wm-progress-fill" style="width:${pct}%"></div></div>
+      <div class="wm-pulse" aria-hidden="true"></div>
+      <div class="wm-text">
+        <div class="wm-title">${escapeHtml(w.name)}</div>
+        <div class="wm-sub">${sub}</div>
+      </div>
+      <div class="wm-rest${restEndAt != null ? "" : " hidden"}" id="wm-rest">${restEndAt != null ? fmtTime(Math.max(0, (restEndAt - Date.now()) / 1000)) : ""}</div>
+      <div class="wm-elapsed" id="wm-elapsed">${elapsed}</div>
+      <svg class="wm-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>
+    `;
+    workoutMiniEl.classList.remove("hidden");
+    startWorkoutClock(); // after a cold launch the clock isn't running yet
+  }
+
+  workoutMiniEl.addEventListener("click", () => { tapFeedback(workoutMiniEl); navigate("workout-active"); });
+
   // ---------- Render ----------
   let lastRenderedHash = null;
 
@@ -2359,6 +2422,7 @@
     document.getElementById("tabbar").style.display = isTabRoute ? "flex" : "none";
     profileBtnEl.style.display = isTabRoute ? "flex" : "none";
     fabStartEl.style.display = isTabRoute ? "flex" : "none";
+    updateWorkoutMini(route, isTabRoute);
 
     function paint() {
       switch (route) {
@@ -2592,17 +2656,6 @@
       <div class="topbar"><h1>Home</h1></div>
 
       ${homeHeroCardHtml()}
-
-      ${state.activeWorkout ? `
-        <div class="card card-tap" data-action="resume-workout" style="border-color:var(--accent); background:var(--accent-bg);">
-          <div class="row">
-            <div>
-              <div style="font-weight:700;">Workout in progress</div>
-              <div class="small muted">${state.activeWorkout.name} · tap to resume</div>
-            </div>
-            <span class="badge badge-accent">Resume</span>
-          </div>
-        </div>` : ""}
 
       ${state.activeCardio ? `
         <div class="card card-tap" data-action="resume-cardio" style="border-color:var(--accent); background:var(--accent-bg);">
@@ -3872,7 +3925,9 @@
     if (!w) { navigate("home"); return; }
     appEl.innerHTML = `
       <div class="topbar topbar-sticky">
-        <button class="back-btn" data-action="discard-workout">Discard</button>
+        <button class="minimize-btn" data-action="minimize-workout" aria-label="Minimize workout">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
         <span class="workout-clock" id="workout-elapsed">${fmtTime((Date.now() - new Date(w.startedAt).getTime()) / 1000)}</span>
         <button class="btn btn-sm btn-primary" data-action="finish-workout">Finish</button>
       </div>
@@ -3883,6 +3938,7 @@
       </div>
 
       <button class="fab-add" data-action="add-workout-exercise">+ Add exercise</button>
+      <button class="discard-workout-btn" data-action="discard-workout">Discard workout</button>
     `;
     document.getElementById("workout-name").addEventListener("change", (e) => {
       w.name = e.target.value || "Workout";
@@ -3906,9 +3962,11 @@
     workoutClockInterval = setInterval(() => {
       const w = state.activeWorkout;
       if (!w) { stopWorkoutClock(); return; }
+      const t = fmtTime((Date.now() - new Date(w.startedAt).getTime()) / 1000);
       const el = document.getElementById("workout-elapsed");
-      if (!el) return; // navigated away from workout-active; keep ticking quietly
-      el.textContent = fmtTime((Date.now() - new Date(w.startedAt).getTime()) / 1000);
+      if (el) el.textContent = t;
+      const mini = document.getElementById("wm-elapsed");
+      if (mini) mini.textContent = t;
     }, 1000);
   }
 
@@ -4440,6 +4498,7 @@
       case "back": history.back(); break;
       case "start-empty": startWorkout(null); break;
       case "resume-workout": navigate("workout-active"); break;
+      case "minimize-workout": navigate("home"); break;
       case "open-routine": navigate("routine-edit", { id: t.dataset.id }); break;
       case "new-routine": navigate("routine-edit", { id: uid() }); break;
       case "start-routine": {
@@ -5325,6 +5384,8 @@
     if (countEl) countEl.textContent = fmtTime(remain);
     const fill = document.getElementById("rest-timer-fill");
     if (fill) fill.style.width = `${Math.max(0, Math.min(100, 100 * remain / restTotal))}%`;
+    const miniRest = document.getElementById("wm-rest");
+    if (miniRest) { miniRest.textContent = fmtTime(remain); miniRest.classList.remove("hidden"); }
     if (remain <= 0) endRestTimer(true);
   }
   function adjustRest(deltaSec) {
@@ -5338,6 +5399,8 @@
     restEndAt = null;
     const bar = document.getElementById("rest-timer-bar");
     if (bar) bar.classList.add("hidden");
+    const miniRest = document.getElementById("wm-rest");
+    if (miniRest) miniRest.classList.add("hidden");
     if (completed) {
       try { playTone(880, 660, 0.05, 0.22, "sine"); } catch (e) {}
       if (navigator.vibrate && state.settings.hapticsEnabled !== false) navigator.vibrate(180);
