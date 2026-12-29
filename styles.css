@@ -1664,7 +1664,7 @@ input[type="number"] {
 }
 .muscle-vol-name { width: 74px; flex-shrink: 0; font-size: var(--fs-xs); font-weight: var(--fw-medium); }
 .muscle-vol-track { flex: 1; height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
-.muscle-vol-fill { height: 100%; background: linear-gradient(90deg, var(--chart-weight), var(--accent)); border-radius: 4px; }
+.muscle-vol-fill { display: block; height: 100%; background: linear-gradient(90deg, var(--chart-weight), var(--accent)); border-radius: 4px; }
 .muscle-vol-count { min-width: 22px; text-align: right; font-size: var(--fs-xs); font-weight: var(--fw-bold); color: var(--text-2); white-space: nowrap; }
 
 /* ===== Analytics tab ===== */
@@ -2089,3 +2089,16 @@ body.has-workout-mini .rest-timer-bar { display: none; }
   .pr-moment, .pr-lift { animation-delay: 0s !important; }
   ::view-transition-group(detail-card), ::view-transition-old(detail-card), ::view-transition-new(detail-card) { animation: none !important; }
 }
+
+/* Focus sheet */
+.hero-card-top { display: flex; align-items: center; justify-content: space-between; position: relative; }
+.focus-edit { min-height: 44px; padding: 0 14px; margin: -12px -10px -12px 0; font-size: var(--fs-xs); font-weight: var(--fw-bold); color: #fff; }
+.focus-chips { justify-content: center; }
+#focus-sheet-body { max-height: calc(100dvh - 210px - var(--safe-top) - var(--safe-bottom)); overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; }
+.focus-list { margin-top: 14px; }
+.focus-item { padding: 10px 0; border-top: 1px solid var(--border); }
+.focus-stepper { display: flex; align-items: center; gap: 4px; }
+.focus-stepper button { width: 44px; height: 44px; border-radius: 50%; background: var(--surface-2); font-size: var(--fs-lg); line-height: 1; }
+.focus-goal { min-width: 84px; text-align: center; font-weight: var(--fw-bold); font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
+.focus-warn { color: var(--warmup); margin-top: 10px; }
+.priority-goal { display: block; }

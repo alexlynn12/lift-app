@@ -25,6 +25,8 @@
       // Per-muscle coaching intent: "grow" | "maintain" | "skip". Only
       // overrides live here; see DEFAULT_PRIORITY for the rest.
       musclePriority: {},
+      // Weekly set goals you've changed by hand, per muscle.
+      muscleGoal: {},
     },
     customExercises: [],
     routines: [],
@@ -1054,12 +1056,41 @@
   };
   // What you want from each muscle. The coach only pushes volume, exercise
   // variety and strength advice on "grow" muscles; "maintain" ones are flagged
-  // only below a maintenance floor (half the growth floor, a rule of thumb);
+  // only below a maintenance floor;
   // "skip" ones are never mentioned. Alex's stated goals (Dec 2026): arms
   // first, everything else held, no direct abs. Editable in Settings.
   const DEFAULT_PRIORITY = { biceps: "grow", triceps: "grow", abs: "skip" };
   const PRIORITY_LABELS = { grow: "Grow", maintain: "Maintain", skip: "Skip" };
-  const GROW_FLOOR = 12;
+  // Weekly fractional-set range when a muscle is a focus. `studied` marks
+  // muscles whose volume response has been measured directly; the rest are
+  // estimates inside the general dose-response tiers of Pelland et al. (5–10
+  // sets: most growth per set; 11–18: more growth, less per set). No study
+  // gives exact per-muscle thresholds, so these are starting points and every
+  // goal can be changed by hand.
+  const FOCUS_RANGE = {
+    biceps: { r: [12, 20], studied: true, why: "12–20 sets grew it as well as 20+.", cite: "Baz-Valle et al. 2022" },
+    triceps: { r: [16, 26], studied: true, why: "20+ sets beat 12–20, so its goal is set higher.", cite: "Baz-Valle et al. 2022" },
+    quads: { r: [12, 20], studied: true, why: "12–20 sets grew them as well as 20+.", cite: "Baz-Valle et al. 2022" },
+    calves: { r: [12, 18], studied: true, why: "12 sets beat 6, in one short study of untrained women.", cite: "Kassiano et al. 2024" },
+    chest: { r: [12, 20], why: "General range for trained lifters.", cite: "Baz-Valle et al. 2022" },
+    lats: { r: [12, 20], why: "General range. Rows count half.", cite: "Baz-Valle et al. 2022" },
+    upperBack: { r: [12, 20], why: "General range. Pulldowns count half.", cite: "Baz-Valle et al. 2022" },
+    sideDelts: { r: [12, 20], why: "General range. Pressing adds little, so most sets must be raises.", cite: "Baz-Valle et al. 2022" },
+    rearDelts: { r: [10, 18], why: "Set a little lower: small, and rows already work them.", cite: "Pelland et al. 2024" },
+    hamstrings: { r: [10, 16], why: "Set a little lower: hard sets here are costly to recover from.", cite: "Pelland et al. 2024" },
+    glutes: { r: [10, 18], why: "Set a little lower: squats and leg presses already work them.", cite: "Pelland et al. 2024" },
+    frontDelts: { r: [8, 16], why: "Set low: every press already works them.", cite: "Pelland et al. 2024" },
+    abs: { r: [8, 16], why: "Set low: little direct research.", cite: "Pelland et al. 2024" },
+  };
+  // About 4 weekly sets was the smallest dose with detectable growth (Pelland
+  // et al. 2024), so it should be enough to hold size for most people.
+  const MAINTAIN_FLOOR = 4;
+  const MAINTAIN_FLOOR_LOW = { frontDelts: 3, abs: 3 };
+  const FOCUS_MAX_EASY = 4; // more focuses than this gets a recovery note
+  function focusRange(m) {
+    const base = FOCUS_RANGE[m].r, mine = (state.settings.muscleGoal || {})[m];
+    return mine > 0 ? [mine, Math.max(base[1], mine + 4)] : base;
+  }
   function musclePriority(m) {
     return (state.settings.musclePriority || {})[m] || DEFAULT_PRIORITY[m] || "maintain";
   }
@@ -1068,10 +1099,11 @@
   function priorityTarget(m) {
     const t = MUSCLE_TARGETS[m];
     if (!t || musclePriority(m) === "skip") return null;
-    return musclePriority(m) === "grow" ? [Math.max(t[0], GROW_FLOOR), t[1]] : [t[0] / 2, t[1]];
+    return musclePriority(m) === "grow" ? focusRange(m) : [MAINTAIN_FLOOR_LOW[m] || MAINTAIN_FLOOR, t[1]];
   }
   const COACH_SESSION_CAP = 11;
   const COACH_HEAVY_PCT = 0.8;
+  const COACH_STRENGTH_GOALS = false;
   const COACH_SUPPRESS_BLOCKS = ["Deload", "Re-express"];
   const COARSE_TO_FINE = {
     Chest: ["chest"], Back: ["lats", "upperBack"], Shoulders: ["sideDelts"], Biceps: ["biceps"], Triceps: ["triceps"],
@@ -1272,11 +1304,11 @@
           continue;
         }
         if (v < lo * 0.5) {
-          out.push({ kind: "warn", pri: 1, title: `${MUSCLE_LABELS[m]} neglected · ${fmt(v)} sets/wk`, body: `Well under the ${lo}–${hi} weekly sets that drive growth. Add ${Math.ceil(lo - v)} sets a week of ${coachSuggestFor(m, "any")}, split across two sessions.`, cite: "Pelland et al. 2024", muscles: [m] });
+          out.push({ kind: "warn", pri: 1, title: `${MUSCLE_LABELS[m]} neglected · ${fmt(v)} sets/wk`, body: `Well under the ${lo}–${hi} weekly sets that drive growth. Add ${Math.ceil(lo - v)} sets a week of ${coachSuggestFor(m, "any")}, split across two sessions.`, cite: FOCUS_RANGE[m].cite, muscles: [m] });
         } else if (v < lo) {
-          out.push({ kind: "suggest", pri: 2, title: `${MUSCLE_LABELS[m]} below the growth range · ${fmt(v)} sets/wk`, body: `About ${Math.ceil(lo - v)} more weekly set${Math.ceil(lo - v) === 1 ? "" : "s"} would put it in the ${lo}–${hi} range. Easiest add: ${coachSuggestFor(m, "any")}.`, cite: "Pelland et al. 2024", muscles: [m] });
+          out.push({ kind: "suggest", pri: 2, title: `${MUSCLE_LABELS[m]} below the growth range · ${fmt(v)} sets/wk`, body: `About ${Math.ceil(lo - v)} more weekly set${Math.ceil(lo - v) === 1 ? "" : "s"} would put it in the ${lo}–${hi} range. Easiest add: ${coachSuggestFor(m, "any")}.`, cite: FOCUS_RANGE[m].cite, muscles: [m] });
         } else if (v > hi + 5) {
-          out.push({ kind: "info", pri: 5, title: `${MUSCLE_LABELS[m]} volume is very high · ${fmt(v)} sets/wk`, body: "Gains keep coming with more volume but with diminishing returns. Fine while recovery, joints and performance hold; it's the first place to trim if they don't.", cite: "Pelland et al. 2024", muscles: [m] });
+          out.push({ kind: "info", pri: 5, title: `${MUSCLE_LABELS[m]} volume is very high · ${fmt(v)} sets/wk`, body: "Gains keep coming with more volume but with diminishing returns. Fine while recovery, joints and performance hold; it's the first place to trim if they don't.", cite: FOCUS_RANGE[m].cite, muscles: [m] });
         }
       }
     }
@@ -1365,7 +1397,9 @@
       st.low += ws.filter((s) => s.reps <= 6).length;
       if (new Date(w.date).getTime() >= now - 28 * 86400000) st.sessions28++;
     }
-    for (const st of Object.values(liftStats)) {
+    // A focus means size, not maxes: heavy-single and frequency advice stays
+    // off unless strength becomes a goal again (Alex, Dec 2026).
+    for (const st of COACH_STRENGTH_GOALS ? Object.values(liftStats) : []) {
       const d = difficultyInfo(st.ex);
       if (st.low < 3 || !d || d.points < 5) continue;
       const best = bestE1rmAllTime(st.ex.id);
@@ -2736,7 +2770,7 @@
     const fmt = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
     return `
       <div class="hero-card hero-card-easing">
-        <div class="hero-card-label">This week's focus</div>
+        <div class="hero-card-top"><div class="hero-card-label">This week's focus</div><button class="focus-edit" data-action="edit-focus">Change</button></div>
         ${grow.length ? grow.slice(0, 5).map((m) => {
           const v = week[m] || 0, lo = priorityTarget(m)[0];
           return `
@@ -2744,7 +2778,8 @@
             <div class="focus-head"><span>${MUSCLE_LABELS[m]}</span><span class="focus-count">${fmt(v)}<span> / ${lo} sets</span></span></div>
             <div class="focus-track"><div class="focus-fill" style="width:${Math.min(100, 100 * v / lo).toFixed(1)}%"></div></div>
           </div>`;
-        }).join("") : `<div class="hero-card-sub">Pick muscles to grow in Settings.</div>`}
+        }).join("") : `<div class="hero-card-sub">No focus set. Tap Change to pick muscles to grow.</div>`}
+        ${grow.length > 5 ? `<div class="hero-card-sub">+${grow.length - 5} more</div>` : ""}
         <button class="btn btn-primary hero-start" data-action="${w ? "resume-workout" : "start-empty"}">${w ? "Resume workout" : "Start workout"}</button>
       </div>
       <div class="metric-tiles">
@@ -3093,7 +3128,8 @@
   // Average hard sets per muscle group per week over the last 28 days,
   // scored against the hypertrophy volume landmarks (MEV ~10, MRV ~20
   // weekly sets — the RP/Israetel rule-of-thumb band).
-  const STIM_MEV = 10, STIM_MRV = 20;
+  const STIM_DEFAULT = [10, 20], STIM_SCALE = 28;
+  function stimRange(m) { return FOCUS_RANGE[m] ? focusRange(m) : STIM_DEFAULT; }
   function muscleStimulus(days = 28) {
     // Fractional sets per muscle (primary 1, helper 0.5 — Pelland 2024),
     // averaged per week over the span actually logged (max `days`).
@@ -3105,8 +3141,9 @@
     return Object.entries(total)
       .map(([m, sets]) => {
         const perWeek = sets / weeksSpanned;
-        const zone = perWeek < STIM_MEV ? "low" : perWeek <= STIM_MRV ? "optimal" : "high";
-        return { muscle: MUSCLE_LABELS[m] || m, perWeek, zone };
+        const [lo, hi] = stimRange(m);
+        const zone = perWeek < lo ? "low" : perWeek <= hi ? "optimal" : "high";
+        return { muscle: MUSCLE_LABELS[m] || m, perWeek, zone, lo, hi };
       })
       .sort((a, b) => b.perWeek - a.perWeek);
   }
@@ -3134,10 +3171,10 @@
     const stim = muscleStimulus();
     const v = stim.find((x) => x.muscle === muscleLabel);
     if (!v) return;
-    const ZONE_TEXT = { low: "Under the zone that reliably drives growth — room to add volume.", optimal: "In the growth zone (MEV–MRV).", high: "Above MRV — very high; watch recovery before adding more." };
+    const ZONE_TEXT = { low: "Below its growth range. Fine if you're only maintaining it.", optimal: "In its growth range.", high: "Above its growth range. Watch recovery before adding more." };
     openInfoSheet(muscleLabel, `
       <div class="info-stat-row"><span>Sets / week (avg, last 4wk)</span><strong>${v.perWeek.toFixed(1)}</strong></div>
-      <div class="info-stat-row"><span>Target band (MEV–MRV)</span><strong>${STIM_MEV}–${STIM_MRV}</strong></div>
+      <div class="info-stat-row"><span>Growth range</span><strong>${v.lo}–${v.hi}</strong></div>
       <div class="small" style="margin-top:8px;">${ZONE_TEXT[v.zone]}</div>
       <div class="tiny muted" style="margin-top:10px;">Fractional sets: 1 per set where this is the target muscle, 0.5 where it's a secondary mover (Pelland et al. 2024).</div>
     `);
@@ -3368,23 +3405,23 @@
           <h3>Muscle stimulus</h3>
           <div class="card">
             ${stim.map((v) => {
-              const pct = Math.min(100, (v.perWeek / 24) * 100);
+              const pct = Math.min(100, (v.perWeek / STIM_SCALE) * 100);
               return `
               <div class="muscle-vol-row card-tap" data-action="info-muscle-stim" data-muscle="${escapeHtml(v.muscle)}">
                 <span class="muscle-vol-name">${escapeHtml(v.muscle)}</span>
                 <span class="muscle-vol-track stim-track">
-                  <span class="stim-band" style="left:${(STIM_MEV / 24) * 100}%; width:${((STIM_MRV - STIM_MEV) / 24) * 100}%;"></span>
+                  <span class="stim-band" style="left:${((v.lo / STIM_SCALE) * 100).toFixed(1)}%; width:${(((v.hi - v.lo) / STIM_SCALE) * 100).toFixed(1)}%;"></span>
                   <span class="muscle-vol-fill stim-fill stim-${v.zone}" style="width:${pct.toFixed(1)}%"></span>
                 </span>
                 <span class="muscle-vol-count">${v.perWeek < 10 ? v.perWeek.toFixed(1) : Math.round(v.perWeek)}</span>
               </div>`;
             }).join("")}
             <div class="stim-legend tiny muted">
-              <span><i class="stim-dot stim-low"></i>&lt;${STIM_MEV} building</span>
-              <span><i class="stim-dot stim-optimal"></i>${STIM_MEV}–${STIM_MRV} growth zone</span>
-              <span><i class="stim-dot stim-high"></i>&gt;${STIM_MRV} very high</span>
+              <span><i class="stim-dot stim-low"></i>below range</span>
+              <span><i class="stim-dot stim-optimal"></i>growth range</span>
+              <span><i class="stim-dot stim-high"></i>above range</span>
             </div>
-            <div class="tiny muted" style="margin-top:6px;">Avg fractional sets per muscle per week, last 4 weeks (1 per set for the target muscle, 0.5 for helpers). The shaded band is the ~${STIM_MEV}–${STIM_MRV} set hypertrophy zone (MEV→MRV).</div>
+            <div class="tiny muted" style="margin-top:6px;">Avg fractional sets per muscle per week, last 4 weeks (1 per set for the target muscle, 0.5 for helpers). The shaded band is that muscle's own growth range.</div>
           </div>
         </div>
       ` : ""}
@@ -3939,12 +3976,13 @@
         <div class="card">
           ${Object.keys(MUSCLE_TARGETS).map((m) => `
             <div class="row priority-row">
-              <span>${MUSCLE_LABELS[m]}</span>
+              <span>${MUSCLE_LABELS[m]}${musclePriority(m) === "grow" ? `<span class="tiny muted priority-goal">${focusRange(m)[0]} sets/wk</span>` : ""}</span>
               <div class="segmented" style="width:210px;" role="group" aria-label="${MUSCLE_LABELS[m]} priority">
                 ${["grow", "maintain", "skip"].map((p) => `<button data-action="set-priority" data-muscle="${m}" data-value="${p}" class="${musclePriority(m) === p ? "active" : ""}" aria-pressed="${musclePriority(m) === p}">${PRIORITY_LABELS[p]}</button>`).join("")}
               </div>
             </div>`).join("")}
-          <div class="tiny muted" style="margin-top:8px;">Grow: the coach pushes volume and exercise choice. Maintain: it speaks up only below about half the growth range. Skip: it stays quiet.</div>
+          <div class="tiny muted" style="margin-top:8px;">Grow: shows on Home with a set goal, and the coach pushes volume and exercise choice. Maintain: it speaks up only below about ${MAINTAIN_FLOOR} sets a week. Skip: it stays quiet.</div>
+          <button class="btn" data-action="edit-focus" style="margin-top:12px;">Edit focus and set goals</button>
         </div>
       </div>
 
@@ -4532,7 +4570,7 @@
       if (!overlay || !overlay.classList.contains("open")) return;
       if (!e.target.closest(grabZoneSelector)) return;
       // Fields and scrubbable charts keep their own gestures.
-      if (e.target.closest("input, textarea, select, .chart-wrap")) return;
+      if (e.target.closest("input, textarea, select, .chart-wrap, .sheet-scroll")) return;
       const sheet = sheetSelector ? overlay.querySelector(sheetSelector) : overlay;
       const dismissBtn = overlay.querySelector("[data-sheet-dismiss]");
       if (!sheet || !dismissBtn) return;
@@ -4813,6 +4851,7 @@
         state.settings.keepAwake = t.dataset.value === "on";
         saveSettings(); render();
         break;
+      case "edit-focus": openFocusSheet(); break;
       case "set-priority":
         state.settings.musclePriority = { ...(state.settings.musclePriority || {}), [t.dataset.muscle]: t.dataset.value };
         saveSettings(); render();
@@ -5548,6 +5587,79 @@
     updateProfileBtnAvatar();
     navigate("home");
   }
+
+  // ---------- Focus sheet: pick muscles to grow, adjust their set goals ----------
+  const focusSheetEl = document.getElementById("focus-sheet");
+  const focusSheetBodyEl = document.getElementById("focus-sheet-body");
+  let focusPrevPriority = {}; // so un-picking a muscle returns it to what it was
+
+  function renderFocusSheet() {
+    const on = musclesWith("grow");
+    const top = focusSheetBodyEl.scrollTop;
+    focusSheetBodyEl.innerHTML = `
+      <div class="plate-chip-row focus-chips">
+        ${Object.keys(FOCUS_RANGE).map((m) => `<button class="chip ${on.includes(m) ? "chip-selected" : ""}" data-focus-toggle="${m}" aria-pressed="${on.includes(m)}">${MUSCLE_LABELS[m]}</button>`).join("")}
+      </div>
+      ${on.length ? `
+      <div class="focus-list">
+        ${on.map((m) => {
+          const f = FOCUS_RANGE[m], goal = focusRange(m)[0], custom = goal !== f.r[0];
+          return `
+          <div class="focus-item">
+            <div class="row" style="gap:12px;">
+              <span style="font-weight:700;">${MUSCLE_LABELS[m]}</span>
+              <div class="focus-stepper">
+                <button data-focus-step="-1" data-muscle="${m}" aria-label="Fewer ${MUSCLE_LABELS[m]} sets">−</button>
+                <span class="focus-goal">${goal}<span class="tiny muted"> sets/wk</span></span>
+                <button data-focus-step="1" data-muscle="${m}" aria-label="More ${MUSCLE_LABELS[m]} sets">+</button>
+              </div>
+            </div>
+            <div class="tiny muted">${f.studied ? "Studied directly" : "Estimate"}: ${f.why} <em>${f.cite}</em></div>
+            ${custom ? `<button class="link-btn tiny" data-focus-reset="${m}">Reset to ${f.r[0]}</button>` : ""}
+          </div>`;
+        }).join("")}
+      </div>
+      ${on.length > FOCUS_MAX_EASY ? `<div class="tiny focus-warn">That's ${on.length} focuses. Recovery is shared, so 2–${FOCUS_MAX_EASY} usually works better.</div>` : ""}
+      <div class="tiny muted" style="margin-top:10px;">Counts 1 per set for the target muscle and 0.5 when it only helps.</div>` : `<div class="small muted" style="text-align:center; padding:20px 0;">Pick the muscles you want to grow.</div>`}
+    `;
+    focusSheetBodyEl.scrollTop = top;
+  }
+  function openFocusSheet() {
+    focusPrevPriority = {};
+    renderFocusSheet();
+    focusSheetEl.classList.remove("hidden");
+    focusSheetBodyEl.scrollTop = 0;
+    requestAnimationFrame(() => focusSheetEl.classList.add("open"));
+  }
+  function closeFocusSheet() {
+    focusSheetEl.classList.remove("open");
+    setTimeout(() => focusSheetEl.classList.add("hidden"), 180);
+    render(); // Home, Settings and Analytics all read these
+  }
+  document.getElementById("focus-sheet-close").addEventListener("click", () => { tapFeedback(null); closeFocusSheet(); });
+  focusSheetBodyEl.addEventListener("click", (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    tapFeedback(t);
+    const goals = { ...(state.settings.muscleGoal || {}) };
+    if (t.dataset.focusToggle) {
+      const m = t.dataset.focusToggle, cur = musclePriority(m);
+      let next = "grow";
+      if (cur === "grow") next = focusPrevPriority[m] || (DEFAULT_PRIORITY[m] === "skip" ? "skip" : "maintain");
+      else focusPrevPriority[m] = cur;
+      state.settings.musclePriority = { ...(state.settings.musclePriority || {}), [m]: next };
+    } else if (t.dataset.focusStep) {
+      const m = t.dataset.muscle;
+      const v = Math.max(MAINTAIN_FLOOR + 1, Math.min(30, focusRange(m)[0] + parseInt(t.dataset.focusStep, 10)));
+      if (v === FOCUS_RANGE[m].r[0]) delete goals[m]; else goals[m] = v;
+      state.settings.muscleGoal = goals;
+    } else if (t.dataset.focusReset) {
+      delete goals[t.dataset.focusReset];
+      state.settings.muscleGoal = goals;
+    } else return;
+    saveSettings();
+    renderFocusSheet();
+  });
 
   // ---------- Set-type menu (tap a set number) ----------
   let setTypeTarget = null;
