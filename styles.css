@@ -49,19 +49,15 @@
      not copied asset-for-asset: our hero reuses the app's own zone colors
      (success/warmup/danger/accent below) plus one new magenta-violet pair
      for the effort/readiness-style card, which had no existing analog. */
-  --pink: #ff3fb0;
-  --pink-2: #a855f7;
-  --pink-bg: rgba(255, 63, 176, 0.16);
   --hero-radius: 24px;
 
-  /* Progress-chart palette — brightened teal/orange pair, kept distinct
-     from --accent so the chart still reads as its own "brand moment":
-     teal always means weight (the y-axis), orange always means time
-     (the x-axis). */
-  --chart-weight: #2dd4bf;
-  --chart-weight-soft: rgba(45, 212, 191, 0.18);
-  --chart-time: #ff9f5a;
-  --chart-time-soft: rgba(255, 159, 90, 0.5);
+  /* One accent: charts use the indigo family for data and neutral grey for
+     time/axes. Green, amber and red are reserved for status. */
+  --accent-2: #8b93f0;
+  --chart-weight: var(--accent-2);
+  --chart-weight-soft: rgba(139, 147, 240, 0.2);
+  --chart-time: #8a8f98;
+  --chart-time-soft: rgba(138, 143, 152, 0.45);
 
   /* Type scale */
   --fs-2xs: 11px;
@@ -312,7 +308,6 @@ h3 { font-size: var(--fs-xs); font-weight: var(--fw-bold); margin: 0 0 8px; colo
 
 /* Zone/metric fills — dark base deepening into one vivid hue at the
    top-right, matching the reference's corner-weighted gradient glow. */
-.hero-card-pink   { background: linear-gradient(135deg, #2a0f24 0%, #7a1f63 45%, var(--pink) 100%); }
 .hero-card-optimal{ background: linear-gradient(135deg, #0c231b 0%, #0f5132 45%, var(--success) 100%); }
 .hero-card-pushing{ background: linear-gradient(135deg, #2a1d0a 0%, #7a4e0f 45%, var(--warmup) 100%); }
 .hero-card-spike  { background: linear-gradient(135deg, #2a0c10 0%, #7a1620 45%, var(--danger) 100%); }
@@ -604,32 +599,18 @@ input[type="number"] {
 .profile-btn svg { width: 20px; height: 20px; }
 .profile-btn-icon.hidden { display: none; }
 
-/* Start FAB — replaces the bottom-right Settings tab slot and the old Home
-   "+ Start empty workout" button. Deliberately NOT the app's indigo accent
-   (pink gradient, matching the hero-card treatment) and circular/floating
-   rather than inline, so it reads as a distinct, separate action from the
-   three tabs beside it. */
-.fab-start {
-  position: fixed;
-  right: 16px;
-  bottom: calc(76px + var(--safe-bottom));
-  /* Above .tabbar's z-index (20) — the FAB deliberately floats over the
-     tab bar's edge rather than tucking fully above it, so it must win the
-     stacking order or the tab bar's blurred backdrop clips its bottom. */
-  z-index: 21;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, var(--pink-2), var(--pink));
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 6px 20px rgba(255, 63, 176, 0.45), var(--shadow-float);
-  border: none;
+/* Start button — sits in the tab bar so it never covers content. */
+.tab-start {
+  flex: 1; max-width: 138px; min-height: 44px; padding: 4px 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  color: var(--text-2);
 }
-.fab-start svg { width: 26px; height: 26px; }
-.fab-start:active { transform: scale(0.94); }
+.tab-start-icon {
+  display: flex; align-items: center; justify-content: center;
+  width: 40px; height: 24px; border-radius: 12px;
+  background: var(--accent); color: #fff;
+}
+.tab-start-icon svg { width: 18px; height: 18px; }
 
 /* Hero card / metric tile tap targets — a dedicated :active treatment
    rather than reusing .card-tap's background swap, which would wash out
@@ -1423,7 +1404,6 @@ input[type="number"] {
   justify-content: center;
   margin-bottom: 20px;
   position: relative;
-  animation: completePop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .complete-icon::before {
   content: "";
@@ -1433,23 +1413,12 @@ input[type="number"] {
   background: var(--success);
   opacity: 0.14;
   filter: blur(6px);
-  animation: completeGlow 1.8s ease-out infinite;
 }
 .complete-icon svg { width: 40px; height: 40px; position: relative; }
-@keyframes completePop {
-  0% { transform: scale(0.4); opacity: 0; }
-  60% { transform: scale(1.08); opacity: 1; }
-  100% { transform: scale(1); opacity: 1; }
-}
-@keyframes completeGlow {
-  0% { opacity: 0.18; transform: scale(1); }
-  50% { opacity: 0.05; transform: scale(1.12); }
-  100% { opacity: 0.18; transform: scale(1); }
-}
 .complete-title { font-size: var(--fs-lg); font-weight: var(--fw-bold); margin-bottom: 4px; text-align: center; }
 .complete-subtitle { font-size: var(--fs-base); color: var(--text-2); margin-bottom: 24px; text-align: center; }
 
-/* Effort score ring — teal-to-orange gradient matches the same icon
+/* Effort score ring — indigo family; formerly the icon
    palette used by the exercise progress chart, so the two "brand moment"
    visuals in the app read as a pair. */
 .effort-ring-wrap { position: relative; width: 148px; height: 148px; margin-bottom: 20px; }
@@ -1476,7 +1445,7 @@ input[type="number"] {
 .effort-axis-sub { font-size: var(--fs-2xs); font-weight: var(--fw-medium); color: var(--text-3); margin-left: 2px; }
 .effort-axis-value { font-size: var(--fs-xs); font-weight: var(--fw-bold); font-variant-numeric: tabular-nums; color: var(--text-2); }
 .effort-axis-track { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
-.effort-axis-fill { height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--chart-weight), var(--chart-time)); }
+.effort-axis-fill { height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
 
 .complete-pr-banner {
   width: 100%;
@@ -1671,7 +1640,7 @@ input[type="number"] {
    above), so its groove/button tints are dark-on-white, not the usual
    light-on-dark used elsewhere in this theme. */
 .rest-timer-track { height: 4px; background: rgba(5, 5, 6, 0.15); border-radius: 2px; overflow: hidden; }
-.rest-timer-fill { height: 100%; background: var(--chart-time); border-radius: 2px; transition: width 0.25s linear; }
+.rest-timer-fill { height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.25s linear; }
 .rest-timer-adjust, .rest-timer-skip {
   border: none;
   background: rgba(5, 5, 6, 0.1);
@@ -1683,7 +1652,7 @@ input[type="number"] {
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
-.rest-timer-skip { background: var(--chart-time); }
+.rest-timer-skip { background: var(--accent); color: #fff; }
 .rest-timer-adjust:active, .rest-timer-skip:active { opacity: 0.8; }
 
 /* Weekly muscle volume */
@@ -1707,16 +1676,6 @@ input[type="number"] {
 }
 .az-stats .stat-card { margin-bottom: 0; }
 .stat-unit { font-size: var(--fs-2xs); font-weight: var(--fw-medium); color: var(--text-2); }
-/* One stat tile gets the hero treatment (avg effort — this app's closest
-   analog to the reference's "Today readiness" number) so the grid isn't
-   four identical boxes. */
-.stat-card-pink {
-  background: linear-gradient(135deg, #2a0f24 0%, #7a1f63 60%, var(--pink) 130%);
-  border-color: transparent;
-}
-.stat-card-pink .stat-label { color: rgba(255, 255, 255, 0.78); }
-.stat-card-pink .stat-value { color: #fff; }
-
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 
 /* Weekly tonnage bars */
@@ -1829,7 +1788,7 @@ input[type="number"] {
 .cal-cell.cal-active.tier-light::before { background: rgba(94, 106, 210, 0.38); width: 46%; height: 46%; }
 .cal-cell.cal-active.tier-medium::before { background: rgba(94, 106, 210, 0.7); width: 56%; height: 56%; }
 .cal-cell.cal-active.tier-heavy::before { background: linear-gradient(135deg, #7982e0, var(--accent)); width: 68%; height: 68%; box-shadow: 0 0 10px var(--accent-glow); }
-.cal-cell.cal-today { box-shadow: 0 0 0 2px var(--chart-time); border-radius: 50%; }
+.cal-cell.cal-today { box-shadow: 0 0 0 2px var(--accent-2); border-radius: 50%; }
 
 .icon-btn-trash { color: var(--text-3); padding: 0; width: 40px; }
 .icon-btn-trash svg { width: 18px; height: 18px; }
@@ -1887,22 +1846,7 @@ body::after {
   35% { transform: scale(1.32); }
   100% { transform: scale(1); }
 }
-/* A soft accent ripple behind the check as it lands. */
-.set-check.set-pop::after {
-  content: "";
-  position: absolute;
-  inset: -6px;
-  border-radius: 50%;
-  border: 2px solid var(--accent);
-  opacity: 0.5;
-  animation: setRipple 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
 .set-check { position: relative; }
-@keyframes setRipple {
-  from { transform: scale(0.6); opacity: 0.5; }
-  to { transform: scale(1.5); opacity: 0; }
-}
-
 /* Effort ring number counts up (JS drives the value); give it a gentle glow. */
 .effort-ring-progress { filter: drop-shadow(0 2px 8px rgba(94, 106, 210, 0.4)); }
 
@@ -1952,7 +1896,6 @@ input:focus, textarea:focus, .set-input:focus {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .set-check.set-pop::after { display: none; }
 }
 
 /* ===== Strength levels + difficulty tiers (v20) ===== */
@@ -2063,7 +2006,7 @@ body.workout-mini-notab .workout-mini { bottom: calc(10px + var(--safe-bottom));
 .wm-elapsed { font-variant-numeric: tabular-nums; font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-2); }
 .wm-rest {
   font-variant-numeric: tabular-nums; font-size: var(--fs-2xs); font-weight: var(--fw-bold);
-  padding: 3px 8px; border-radius: 999px; background: var(--chart-time); color: var(--bg);
+  padding: 3px 8px; border-radius: 999px; background: var(--accent); color: #fff;
 }
 .wm-rest.hidden { display: none; }
 .wm-chevron { flex: none; width: 18px; height: 18px; color: var(--text-3); }
@@ -2071,7 +2014,6 @@ body.workout-mini-notab .workout-mini { bottom: calc(10px + var(--safe-bottom));
 
 /* Make room: lift the start FAB above the bar, pad #app so the last card
    isn't hidden, and drop the full rest bar (its countdown is in the mini). */
-body.has-workout-mini .fab-start { bottom: calc(148px + var(--safe-bottom)); }
 body.has-workout-mini #app { padding-bottom: calc(160px + var(--safe-bottom)); }
 body.has-workout-mini .rest-timer-bar { display: none; }
 
@@ -2091,4 +2033,59 @@ body.has-workout-mini .rest-timer-bar { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .workout-mini, .wm-pulse { animation: none; }
+}
+
+
+/* ============================================================
+   v24 — polish pass
+   ============================================================ */
+
+/* Fixed-width digits wherever numbers tick or line up in columns. */
+.workout-clock, .rest-timer-count, .set-input, .set-table, .set-prev, .badge,
+.muscle-vol-count, .effort-ring-num, .list-row, .small, .tiny { font-variant-numeric: tabular-nums; }
+
+/* Home focus card */
+.focus-row { margin-top: 12px; position: relative; }
+.focus-head { display: flex; justify-content: space-between; align-items: baseline; font-weight: var(--fw-bold); }
+.focus-count { font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
+.focus-count span { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: rgba(255, 255, 255, 0.78); }
+.focus-track { height: 6px; margin-top: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.18); overflow: hidden; }
+.focus-fill { height: 100%; border-radius: 3px; background: #fff; transform-origin: left center; animation: growX 0.7s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.hero-start { margin-top: 20px; position: relative; }
+.priority-row { gap: 12px; padding: 6px 0; }
+.priority-row .segmented button { font-size: var(--fs-xs); padding-left: 2px; padding-right: 2px; }
+.counts-as-select {
+  flex: 1; min-width: 0; max-width: 220px; min-height: 44px; padding: 8px 10px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--bg-elevated); color: var(--text); text-overflow: ellipsis;
+}
+
+/* Set completion: the finished row settles, the next one lights up. */
+.set-row { transition: background 0.35s ease, box-shadow 0.35s ease; }
+.set-row.just-done td { animation: rowSettle 0.4s var(--ease-premium); }
+@keyframes rowSettle { 0% { transform: translateY(-3px); } 100% { transform: none; } }
+.set-row.next-up { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
+
+/* Card to detail morph */
+.detail-head { view-transition-name: detail-card; margin-bottom: 16px; }
+::view-transition-group(detail-card) { animation-duration: 0.36s; animation-timing-function: var(--ease-premium); }
+::view-transition-old(detail-card), ::view-transition-new(detail-card) { animation-duration: 0.24s; height: 100%; width: auto; object-fit: none; object-position: left top; overflow: clip; }
+
+/* PR moment — the one big animation in the app. */
+.pr-moment { width: 100%; text-align: center; padding: 28px 16px 24px; margin-bottom: 20px; position: relative; overflow: hidden; border-radius: var(--hero-radius); background: linear-gradient(160deg, #0d1026 0%, #272e6e 55%, var(--accent) 100%); animation: prCard 0.7s var(--ease-premium) both; }
+.pr-moment::after { content: ""; position: absolute; inset: 0; background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.28) 50%, transparent 65%); transform: translateX(-100%); animation: prSweep 1.1s 0.55s ease-out forwards; pointer-events: none; }
+.pr-label { font-size: var(--fs-xs); font-weight: var(--fw-bold); color: rgba(255, 255, 255, 0.82); }
+.pr-lift { margin-top: 12px; animation: prLift 0.7s calc(0.25s + var(--i) * 0.14s) var(--ease-premium) both; }
+.pr-weight { font-size: var(--fs-hero); line-height: 1.05; font-weight: var(--fw-bold); font-variant-numeric: tabular-nums; color: #fff; }
+.pr-weight span { font-size: var(--fs-lg); }
+.pr-name { color: rgba(255, 255, 255, 0.9); }
+.pr-gain { font-weight: var(--fw-bold); color: var(--success); }
+@keyframes prCard { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: none; } }
+@keyframes prLift { from { opacity: 0; transform: translateY(24px) scale(0.86); } to { opacity: 1; transform: none; } }
+@keyframes prSweep { to { transform: translateX(100%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .pr-moment::after { display: none; }
+  .pr-moment, .pr-lift { animation-delay: 0s !important; }
+  ::view-transition-group(detail-card), ::view-transition-old(detail-card), ::view-transition-new(detail-card) { animation: none !important; }
 }

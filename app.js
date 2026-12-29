@@ -20,6 +20,11 @@
       // Dated bodyweight log [{date, lb}] powering the trend chart and the
       // bodyweight-exercise effort scoring. bodyWeightLb mirrors the latest.
       bodyWeightLog: [],
+      // Hold a screen wake lock while the workout screen is open.
+      keepAwake: true,
+      // Per-muscle coaching intent: "grow" | "maintain" | "skip". Only
+      // overrides live here; see DEFAULT_PRIORITY for the rest.
+      musclePriority: {},
     },
     customExercises: [],
     routines: [],
@@ -1047,6 +1052,24 @@
     frontDelts: [4, 16], biceps: [8, 20], triceps: [8, 20], quads: [10, 20], hamstrings: [8, 20],
     glutes: [8, 20], calves: [8, 16], abs: [6, 16],
   };
+  // What you want from each muscle. The coach only pushes volume, exercise
+  // variety and strength advice on "grow" muscles; "maintain" ones are flagged
+  // only below a maintenance floor (half the growth floor, a rule of thumb);
+  // "skip" ones are never mentioned. Alex's stated goals (Dec 2026): arms
+  // first, everything else held, no direct abs. Editable in Settings.
+  const DEFAULT_PRIORITY = { biceps: "grow", triceps: "grow", abs: "skip" };
+  const PRIORITY_LABELS = { grow: "Grow", maintain: "Maintain", skip: "Skip" };
+  const GROW_FLOOR = 12;
+  function musclePriority(m) {
+    return (state.settings.musclePriority || {})[m] || DEFAULT_PRIORITY[m] || "maintain";
+  }
+  function musclesWith(priority) { return Object.keys(MUSCLE_TARGETS).filter((m) => musclePriority(m) === priority); }
+  // Weekly [low, high] fractional sets for a muscle given its priority.
+  function priorityTarget(m) {
+    const t = MUSCLE_TARGETS[m];
+    if (!t || musclePriority(m) === "skip") return null;
+    return musclePriority(m) === "grow" ? [Math.max(t[0], GROW_FLOOR), t[1]] : [t[0] / 2, t[1]];
+  }
   const COACH_SESSION_CAP = 11;
   const COACH_HEAVY_PCT = 0.8;
   const COACH_SUPPRESS_BLOCKS = ["Deload", "Re-express"];
@@ -1055,10 +1078,65 @@
     Legs: ["quads"], Glutes: ["glutes"], Calves: ["calves"], Core: ["abs"], Forearms: ["forearms"], "Full Body": ["quads", "glutes"],
   };
 
+  // ---------- Custom exercises: "counts as" ----------
+  // ex.countsAs is a library id you picked, "none" to opt out, or unset for
+  // an automatic match on the name (needs a shared movement word).
+  const MATCH_MOVEMENT = ["curl", "press", "bench", "raise", "row", "fly", "shrug", "extension", "pushdown", "pulldown", "pull-up", "chin-up", "dip", "squat", "lunge", "thrust", "crusher", "pullover", "deck"];
+  const MATCH_POSITION = { incline: 3, preacher: 3, overhead: 3, decline: 2, lateral: 2, front: 2, rear: 2, reverse: 2, hammer: 2, seated: 1, standing: 1, leg: 2, calf: 3, hack: 2, lat: 2, chest: 1, shoulder: 2, triceps: 1 };
+  function nameTokens(name) {
+    return name.toLowerCase().replace(/[()/,]/g, " ").split(/\s+/).filter(Boolean).map((t) => t === "flyes" || t === "flye" ? "fly" : /[^s]s$/.test(t) && t !== "triceps" && t !== "biceps" ? t.slice(0, -1) : t);
+  }
+  function countsAsCandidates(ex) {
+    return DEFAULT_EXERCISES.filter((d) => d.muscle === ex.muscle && EXERCISE_MUSCLES[d.id]);
+  }
+  const _countsAsMemo = {};
+  function guessCountsAs(ex) {
+    const key = ex.id + "|" + ex.name + "|" + ex.muscle;
+    if (key in _countsAsMemo) return _countsAsMemo[key];
+    const mine = nameTokens(ex.name);
+    let best = null, bestScore = 0;
+    for (const d of countsAsCandidates(ex)) {
+      const theirs = nameTokens(d.name);
+      if (!theirs.some((t) => MATCH_MOVEMENT.includes(t) && mine.includes(t))) continue;
+      let score = 0;
+      for (const t of theirs) {
+        const w = MATCH_MOVEMENT.includes(t) ? 2 : MATCH_POSITION[t] || 0.5;
+        score += mine.includes(t) ? w : -w / 2;
+      }
+      if (score > bestScore) { bestScore = score; best = d.id; }
+    }
+    return (_countsAsMemo[key] = best);
+  }
+  function countsAsId(ex) {
+    if (typeof EXERCISE_MUSCLES === "undefined" || EXERCISE_MUSCLES[ex.id] || ex.countsAs === "none") return null;
+    return ex.countsAs && EXERCISE_MUSCLES[ex.countsAs] ? ex.countsAs : guessCountsAs(ex);
+  }
+  function countsAsCardHtml(ex) {
+    if (EXERCISE_MUSCLES[ex.id]) return "";
+    const guess = guessCountsAs(ex);
+    const opts = countsAsCandidates(ex).slice().sort((a, b) => a.name.localeCompare(b.name));
+    return `
+      <div class="card">
+        <div class="row" style="gap:12px;">
+          <span>Counts as</span>
+          <select class="counts-as-select" data-action="set-counts-as" data-id="${ex.id}" aria-label="Counts as">
+            <option value="">Auto: ${guess ? escapeHtml(exerciseById(guess).name) : "no match"}</option>
+            <option value="none" ${ex.countsAs === "none" ? "selected" : ""}>Just ${escapeHtml(ex.muscle)}</option>
+            ${opts.map((d) => `<option value="${d.id}" ${ex.countsAs === d.id ? "selected" : ""}>${escapeHtml(d.name)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="tiny muted" style="margin-top:8px;">Tells the coach which muscles this trains, including helpers, and whether it loads the stretch. It doesn't change your logged sets.</div>
+      </div>`;
+  }
+
   function exerciseMuscles(ex) {
     if (!ex) return { p: [], s: [], t: [], L: false };
     const m = typeof EXERCISE_MUSCLES !== "undefined" ? EXERCISE_MUSCLES[ex.id] : null;
     if (m) return { p: m.p, s: m.s, t: m.t, L: !!m.L };
+    // Custom exercises borrow the muscle map of the library lift they count as.
+    const like = countsAsId(ex);
+    const lm = like && EXERCISE_MUSCLES[like];
+    if (lm) return { p: lm.p, s: lm.s, t: lm.t, L: !!lm.L };
     return { p: COARSE_TO_FINE[ex.muscle] || [], s: [], t: [], L: false };
   }
 
@@ -1184,13 +1262,19 @@
 
     // 1) Volume per muscle.
     if (!easyWeek) {
-      for (const [m, [lo, hi]] of Object.entries(MUSCLE_TARGETS)) {
-        if (m === "abs" && rules.hinge) continue;
+      for (const m of Object.keys(MUSCLE_TARGETS)) {
+        const target = priorityTarget(m);
+        if (!target) continue;
+        const [lo, hi] = target;
         const v = perWeek(m);
+        if (musclePriority(m) === "maintain") {
+          if (v < lo) out.push({ kind: "suggest", pri: 4, title: `${MUSCLE_LABELS[m]} below maintenance · ${fmt(v)} sets/wk`, body: `About ${fmt(lo)} hard sets a week should hold its size. Easiest add: ${coachSuggestFor(m, "any")}. Set it to Skip in Settings if that's on purpose.`, cite: null, muscles: [m] });
+          continue;
+        }
         if (v < lo * 0.5) {
           out.push({ kind: "warn", pri: 1, title: `${MUSCLE_LABELS[m]} neglected · ${fmt(v)} sets/wk`, body: `Well under the ${lo}–${hi} weekly sets that drive growth. Add ${Math.ceil(lo - v)} sets a week of ${coachSuggestFor(m, "any")}, split across two sessions.`, cite: "Pelland et al. 2024", muscles: [m] });
         } else if (v < lo) {
-          out.push({ kind: "suggest", pri: 2, title: `${MUSCLE_LABELS[m]} below the growth range · ${fmt(v)} sets/wk`, body: `About ${Math.ceil(lo - v)} more weekly sets would put it in the ${lo}–${hi} range. Easiest add: ${coachSuggestFor(m, "any")}.`, cite: "Pelland et al. 2024", muscles: [m] });
+          out.push({ kind: "suggest", pri: 2, title: `${MUSCLE_LABELS[m]} below the growth range · ${fmt(v)} sets/wk`, body: `About ${Math.ceil(lo - v)} more weekly set${Math.ceil(lo - v) === 1 ? "" : "s"} would put it in the ${lo}–${hi} range. Easiest add: ${coachSuggestFor(m, "any")}.`, cite: "Pelland et al. 2024", muscles: [m] });
         } else if (v > hi + 5) {
           out.push({ kind: "info", pri: 5, title: `${MUSCLE_LABELS[m]} volume is very high · ${fmt(v)} sets/wk`, body: "Gains keep coming with more volume but with diminishing returns. Fine while recovery, joints and performance hold; it's the first place to trim if they don't.", cite: "Pelland et al. 2024", muscles: [m] });
         }
@@ -1200,7 +1284,7 @@
     // 2) Per-session cap (last 14 days).
     const vol14 = fractionalVolume(workoutsWithin(14, now));
     for (const [m, v] of Object.entries(vol14.sessionMax)) {
-      if (!MUSCLE_TARGETS[m] || v <= COACH_SESSION_CAP + 0.5) continue;
+      if (!priorityTarget(m) || v <= COACH_SESSION_CAP + 0.5) continue;
       const w = vol14.sessionMaxWorkout[m];
       out.push({ kind: "suggest", pri: 3, title: `${MUSCLE_LABELS[m]}: ${fmt(v)} sets in one session`, body: `${w.name} on ${fmtDate(w.date)} put ${fmt(v)} sets on ${MUSCLE_LABELS[m].toLowerCase()}. Past ~${COACH_SESSION_CAP} per session the extra sets add little. Move a few to another day instead of cutting them.`, cite: "Remmert et al. 2025", muscles: [m] });
     }
@@ -1220,7 +1304,7 @@
         }
       }
       const soft = Object.entries(rirBy)
-        .filter(([m, a]) => MUSCLE_TARGETS[m] && a.length >= 4 && a.reduce((x, y) => x + y, 0) / a.length >= 3.5)
+        .filter(([m, a]) => priorityTarget(m) && a.length >= 4 && a.reduce((x, y) => x + y, 0) / a.length >= 3.5)
         .map(([m, a]) => ({ m, avg: a.reduce((x, y) => x + y, 0) / a.length }))
         .sort((a, b) => b.avg - a.avg);
       if (soft.length) {
@@ -1249,7 +1333,7 @@
     const coveredFlag = new Set();
     const neglected = new Set(out.filter((i) => / neglected /.test(i.title)).flatMap((i) => i.muscles));
     for (const c of COVER) {
-      if (types.has(c.t)) continue;
+      if (types.has(c.t) || musclePriority(c.m) !== "grow") continue;
       if (neglected.has(c.m)) {
         // Fold the missing-movement advice into the volume warning instead of a second card.
         const v = out.find((i) => / neglected /.test(i.title) && i.muscles.includes(c.m));
@@ -1264,16 +1348,17 @@
     }
     // Long-length work (quads, chest, triceps) when not already flagged above.
     for (const m of ["quads", "chest", "triceps", "calves"]) {
-      if (coveredFlag.has(m) || !trained(m) || lengthened.has(m)) continue;
+      if (coveredFlag.has(m) || musclePriority(m) !== "grow" || !trained(m) || lengthened.has(m)) continue;
       out.push({ kind: "info", pri: 6, title: `${MUSCLE_LABELS[m]}: nothing at long muscle lengths`, body: `Training a muscle in its stretched position grows it more. Make one ${MUSCLE_LABELS[m].toLowerCase()} exercise a deep-stretch variation, or add lengthened partials to the last set.`, cite: "Wolf et al. 2025", muscles: [m] });
     }
 
     // 5) Strength — heavy exposure + frequency on your strength lifts.
+    const wantsGrowth = (ex) => exerciseMuscles(ex).p.some((m) => musclePriority(m) === "grow");
     const recent42 = workoutsWithin(42, now);
     const liftStats = {};
     for (const w of recent42) for (const e of w.exercises) {
       const ex = exerciseById(e.exerciseId);
-      if (!ex) continue;
+      if (!ex || !wantsGrowth(ex)) continue;
       const ws = workingSets(e);
       if (!ws.length) continue;
       const st = (liftStats[ex.id] = liftStats[ex.id] || { ex, low: 0, sessions28: 0, lastHeavy: 0 });
@@ -1315,7 +1400,8 @@
         if (arr.length < 5 || arr[arr.length - 1].t - arr[0].t < 21 * 86400000) continue;
         const prior = Math.max(...arr.slice(0, -3).map((x) => x.v));
         const last3 = Math.max(...arr.slice(-3).map((x) => x.v));
-        if (last3 <= prior * 1.005) stalls.push(exerciseById(id));
+        const ex = exerciseById(id);
+        if (last3 <= prior * 1.005 && ex && wantsGrowth(ex)) stalls.push(ex);
       }
       if (stalls.length) {
         out.push({ kind: "suggest", pri: 3, title: `Stalled: ${stalls.slice(0, 3).map((x) => x.name).join(", ")}${stalls.length > 3 ? ` +${stalls.length - 3}` : ""}`, body: "No e1RM progress in your last 3 sessions. In order: make sure the last set really ends 0–2 RIR, add a set, then shift the rep range (e.g. 6–8 to 10–12) or swap to a close variation at a block boundary.", cite: "Kassiano 2022; Robinson et al. 2024", muscles: [...new Set(stalls.flatMap((x) => exerciseMuscles(x).p))] });
@@ -1692,8 +1778,11 @@
     const earliest = recent.length ? Math.min(...recent.map((w) => new Date(w.date).getTime())) : Date.now();
     const weeks = Math.max(1, Math.min(4, (Date.now() - earliest) / (7 * 86400000) + 1 / 7));
     const vol = fractionalVolume(recent);
+    L.push("## My priorities per muscle (set by me; coach to these, not to generic targets)");
+    ["grow", "maintain", "skip"].forEach((p) => { const ms = musclesWith(p); if (ms.length) L.push(`- ${PRIORITY_LABELS[p]}: ${ms.map((m) => MUSCLE_LABELS[m]).join(", ")}`); });
+    L.push("");
     L.push(`## Weekly fractional sets per muscle (last ${weeks.toFixed(1)} wk; primary 1, secondary 0.5)`);
-    Object.keys(MUSCLE_LABELS).forEach((m) => { const v = (vol.total[m] || 0) / weeks; if (v > 0 || MUSCLE_TARGETS[m]) L.push(`- ${MUSCLE_LABELS[m]}: ${v.toFixed(1)}${MUSCLE_TARGETS[m] ? ` (target ${MUSCLE_TARGETS[m][0]}–${MUSCLE_TARGETS[m][1]})` : ""}`); });
+    Object.keys(MUSCLE_LABELS).forEach((m) => { const v = (vol.total[m] || 0) / weeks; if (v > 0 || MUSCLE_TARGETS[m]) L.push(`- ${MUSCLE_LABELS[m]}: ${v.toFixed(1)}${priorityTarget(m) ? ` (${musclePriority(m)}: ${priorityTarget(m)[0]}–${priorityTarget(m)[1]})` : MUSCLE_TARGETS[m] ? " (skip)" : ""}`); });
     L.push("");
     const ids = new Set(); state.workouts.forEach((w) => w.exercises.forEach((e) => ids.add(e.exerciseId)));
     const ranks = [...ids].map((id) => ({ ex: exerciseById(id), r: bestStrengthRank(id) })).filter((x) => x.ex && x.r).sort((a, b) => b.r.pctl - a.r.pctl);
@@ -2135,11 +2224,15 @@
       .filter((e) => e.sets.length > 0);
 
     let prCount = 0;
+    const prs = []; // beat an earlier best (first-ever lifts aren't listed)
     for (const e of cleanExercises) {
       const prevBest = bestWeightFor(e.exerciseId);
       const workingWeights = e.sets.filter((s) => !s.isWarmup).map((s) => s.weight || 0);
       const maxThis = workingWeights.length ? Math.max(...workingWeights) : 0;
-      if (maxThis > prevBest) prCount++;
+      if (maxThis > prevBest) {
+        prCount++;
+        if (prevBest > 0) prs.push({ exerciseId: e.exerciseId, name: e.name, weight: maxThis, prev: prevBest });
+      }
     }
 
     // Effort score must be computed while state.workouts still only holds
@@ -2157,6 +2250,7 @@
       durationSec,
       exercises: cleanExercises,
       prCount,
+      prs,
       effortMetrics,
       effortBreakdown,
       effortScore,
@@ -2362,9 +2456,11 @@
         <button class="back-btn" data-action="back">‹ Back</button>
         <button class="icon-btn icon-btn-trash" data-action="delete-activity" data-id="${a.id}" aria-label="Delete">${ICONS.trash}</button>
       </div>
+      <div class="detail-head">
       <div class="cardio-active-icon">${activityTypeIcon(a.activityType)}</div>
       <h1 style="text-align:center;">${escapeHtml(a.name)}</h1>
       <div class="small muted" style="text-align:center; margin-top:-12px;">${fmtDate(a.date)}</div>
+      </div>
       ${renderEffortRing(a.effortScore)}
       <div class="complete-stats">
         <div class="stat-card"><div class="stat-label">Duration</div><div class="stat-value">${fmtDuration(a.durationSec)}</div></div>
@@ -2444,15 +2540,36 @@
   const fabStartEl = document.getElementById("fab-start");
   const prefersReducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+  // Card → detail: the tapped card and the detail page's header share a
+  // view-transition-name, so the browser morphs one into the other. Going
+  // back restores the list's scroll position and reverses the morph.
+  const DETAIL_ROUTES = ["workout-detail", "exercise-detail", "activity-detail"];
+  const scrollMemory = {};
+  let morphId = null;
+  function morphCard() {
+    if (!morphId) return null;
+    return [...appEl.querySelectorAll('.card-tap[data-action="view-workout"], .card-tap[data-action="view-activity"], .card-tap[data-action="view-exercise"]')].find((el) => el.dataset.id === morphId) || null;
+  }
+
   function render() {
     const { route, params } = parseHash();
     const navigated = location.hash !== lastRenderedHash;
+    const prevRoute = lastRenderedHash == null ? null : lastRenderedHash.replace(/^#/, "").split("?")[0];
+    const opening = navigated && prevRoute !== null && DETAIL_ROUTES.includes(route) && !DETAIL_ROUTES.includes(prevRoute);
+    const closing = navigated && prevRoute !== null && DETAIL_ROUTES.includes(prevRoute) && !DETAIL_ROUTES.includes(route);
+    if (opening) {
+      scrollMemory[lastRenderedHash] = appEl.scrollTop;
+      morphId = params.id || null;
+      const card = morphCard();
+      if (card) card.style.viewTransitionName = "detail-card";
+    }
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.route === route));
     const isTabRoute = TAB_ROUTES.includes(route);
     document.getElementById("tabbar").style.display = isTabRoute ? "flex" : "none";
     profileBtnEl.style.display = isTabRoute ? "flex" : "none";
     fabStartEl.style.display = isTabRoute ? "flex" : "none";
     updateWorkoutMini(route, isTabRoute);
+    syncWakeLock();
 
     function paint() {
       switch (route) {
@@ -2481,11 +2598,17 @@
       // toggling a set checkbox, which call render() without touching the
       // hash and would otherwise flash/jump distractingly on every tap.
       if (navigated) {
-        appEl.scrollTop = 0;
-        miniTopbarEl.classList.remove("visible");
+        appEl.scrollTop = closing ? scrollMemory[location.hash] || 0 : 0;
+        miniTopbarEl.classList.toggle("visible", isTabRoute && appEl.scrollTop > 36);
         appEl.classList.remove("app-enter");
         void appEl.offsetWidth;
-        appEl.classList.add("app-enter");
+        // The morph is the entrance; stacking the rise-in on top muddies it.
+        if (!opening && !closing) appEl.classList.add("app-enter");
+      }
+      const back = closing ? morphCard() : null;
+      if (back) {
+        back.style.viewTransitionName = "detail-card";
+        setTimeout(() => { back.style.viewTransitionName = ""; }, 500);
       }
       lastRenderedHash = location.hash;
     }
@@ -2602,58 +2725,32 @@
     return entries;
   }
 
-  // Home's hero card — the acute:chronic training-load ratio (already
-  // computed for Analytics by trainingLoadBalance()) given the big-numeral
-  // gradient-card treatment observed on every screen of the Outsiders
-  // reference. Falls back to a plain effort-colored hero once there's at
-  // least one logged workout but not yet enough history (<3 sessions/28d)
-  // for a load ratio; renders nothing for a brand-new, empty account.
+  // Home's hero: start (or resume) a workout, plus this week's sets for the
+  // muscles set to Grow. Training balance lives in Analytics.
   function homeHeroCardHtml() {
-    const last = allSessions()[0];
-    const load = trainingLoadBalance();
+    const w = state.activeWorkout;
+    const week = fractionalVolume(state.workouts.filter((x) => new Date(x.date).getTime() >= mondayOf(Date.now()))).total;
+    const grow = musclesWith("grow");
     const streak = weekStreak();
     const sessions = workoutsThisWeek();
-    const tiles = `
-      <div class="metric-tiles">
-        <div class="metric-tile metric-tile-tap" data-action="go-calendar"><span class="metric-tile-dot" style="background:var(--accent);"></span><span class="metric-tile-label">Streak</span><div class="metric-tile-value">${streak} wk</div></div>
-        <div class="metric-tile metric-tile-tap" data-action="history-tab" data-tab="workouts"><span class="metric-tile-dot" style="background:var(--success);"></span><span class="metric-tile-label">This week</span><div class="metric-tile-value">${sessions} session${sessions === 1 ? "" : "s"}</div></div>
+    const fmt = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+    return `
+      <div class="hero-card hero-card-easing">
+        <div class="hero-card-label">This week's focus</div>
+        ${grow.length ? grow.slice(0, 5).map((m) => {
+          const v = week[m] || 0, lo = priorityTarget(m)[0];
+          return `
+          <div class="focus-row">
+            <div class="focus-head"><span>${MUSCLE_LABELS[m]}</span><span class="focus-count">${fmt(v)}<span> / ${lo} sets</span></span></div>
+            <div class="focus-track"><div class="focus-fill" style="width:${Math.min(100, 100 * v / lo).toFixed(1)}%"></div></div>
+          </div>`;
+        }).join("") : `<div class="hero-card-sub">Pick muscles to grow in Settings.</div>`}
+        <button class="btn btn-primary hero-start" data-action="${w ? "resume-workout" : "start-empty"}">${w ? "Resume workout" : "Start workout"}</button>
       </div>
-    `;
-
-    if (load) {
-      const zone = load.ratio < 0.8 ? "easing" : load.ratio <= 1.3 ? "optimal" : load.ratio <= 1.5 ? "pushing" : "spike";
-      const ZONE_COLOR = { easing: "#8b93f0", optimal: "var(--success)", pushing: "var(--warmup)", spike: "var(--danger)" };
-      const ZONE_SUB = {
-        easing: "Easing off vs. your recent average.",
-        optimal: "In the sweet spot — load matches what you're adapted to.",
-        pushing: "Pushing above your recent average.",
-        spike: "Spiking — well above what you're adapted to.",
-      };
-      const spark = weeklyLoadSeries(8).map((w) => w.value);
-      return `
-        <div class="hero-card hero-card-${zone} hero-card-tap" data-action="open-training-balance">
-          <div class="hero-card-label">Training balance</div>
-          <div class="hero-card-num">${load.ratio.toFixed(2)}<span class="hero-card-unit">×</span></div>
-          <div class="hero-card-sub">${ZONE_SUB[zone]}</div>
-          ${renderSparkline(spark, ZONE_COLOR[zone])}
-        </div>
-        ${tiles}
-      `;
-    }
-
-    if (last && typeof last.effortScore === "number") {
-      const navAction = isCardioSession(last) ? "view-activity" : "view-workout";
-      return `
-        <div class="hero-card hero-card-pink hero-card-tap" data-action="${navAction}" data-id="${last.id}">
-          <div class="hero-card-label">Last session effort</div>
-          <div class="hero-card-num">${last.effortScore}<span class="hero-card-unit">%</span></div>
-          <div class="hero-card-sub">${escapeHtml(last.name)} · ${fmtDate(last.date)}</div>
-        </div>
-        ${tiles}
-      `;
-    }
-
-    return "";
+      <div class="metric-tiles">
+        <div class="metric-tile metric-tile-tap" data-action="go-calendar"><span class="metric-tile-label">Streak</span><div class="metric-tile-value">${streak} wk</div></div>
+        <div class="metric-tile metric-tile-tap" data-action="history-tab" data-tab="workouts"><span class="metric-tile-label">This week</span><div class="metric-tile-value">${sessions} session${sessions === 1 ? "" : "s"}</div></div>
+      </div>`;
   }
 
   // Detail sheet behind the Home hero card tap — the exact numbers behind
@@ -2788,7 +2885,6 @@
               </div>
               <div class="row-gap">
                 <span class="badge badge-effort">${w.effortScore}% effort</span>
-                <button class="icon-btn icon-btn-trash" data-action="delete-activity" data-id="${w.id}" aria-label="Delete activity">${ICONS.trash}</button>
               </div>
             </div>
           </div>`;
@@ -2803,7 +2899,6 @@
             <div class="row-gap">
               ${typeof w.effortScore === "number" ? `<span class="badge badge-effort">${w.effortScore}% effort</span>` : ""}
               ${w.prCount ? `<span class="badge badge-success">${w.prCount} PR${w.prCount > 1 ? "s" : ""}</span>` : ""}
-              <button class="icon-btn icon-btn-trash" data-action="delete-workout" data-id="${w.id}" aria-label="Delete workout">${ICONS.trash}</button>
             </div>
           </div>
         </div>`;
@@ -3219,7 +3314,7 @@
       <div class="az-stats">
         <div class="stat-card"><div class="stat-label">Sessions · 4wk</div><div class="stat-value">${recent.length}</div></div>
         <div class="stat-card"><div class="stat-label">Volume · 4wk</div><div class="stat-value">${Math.round(tonnage28).toLocaleString()}<span class="stat-unit"> ${unitLabel()}</span></div></div>
-        <div class="stat-card${avgEffort != null ? " stat-card-pink" : ""}"><div class="stat-label">Avg effort</div><div class="stat-value">${avgEffort != null ? avgEffort + "%" : "–"}</div></div>
+        <div class="stat-card${""}"><div class="stat-label">Avg effort</div><div class="stat-value">${avgEffort != null ? avgEffort + "%" : "–"}</div></div>
         <div class="stat-card"><div class="stat-label">PRs · 4wk</div><div class="stat-value">${prs28}</div></div>
       </div>
 
@@ -3420,9 +3515,12 @@
       <div class="topbar">
         <button class="back-btn" data-action="back">‹ Back</button>
       </div>
+      <div class="detail-head">
       <h1>${escapeHtml(ex.name)}</h1>
-      <div class="small muted" style="margin-top:-12px; margin-bottom:16px;">${ex.muscle} · ${ex.equipment}</div>
+      <div class="small muted" style="margin-top:-12px;">${ex.muscle} · ${ex.equipment}</div>
+      </div>
 
+      ${countsAsCardHtml(ex)}
       ${renderStrengthLevelCard(ex)}
       ${renderDifficultyCard(ex)}
 
@@ -3825,6 +3923,28 @@
               </div>
             </div>` : ""}
           <div class="tiny muted" style="margin-top:8px;">Off by default. When on, a countdown starts automatically after you complete a working set.</div>
+          <div class="row" style="border-top:1px solid var(--border); padding-top:12px; margin-top:12px;">
+            <span>Keep screen on</span>
+            <div class="segmented" style="width:120px;">
+              <button data-action="set-keep-awake" data-value="on" class="${s.keepAwake !== false ? "active" : ""}">On</button>
+              <button data-action="set-keep-awake" data-value="off" class="${s.keepAwake === false ? "active" : ""}">Off</button>
+            </div>
+          </div>
+          <div class="tiny muted" style="margin-top:8px;">${"wakeLock" in navigator ? "Stops your phone locking while the workout screen is open." : "This browser doesn't support keeping the screen on."}</div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Muscle priorities</h3>
+        <div class="card">
+          ${Object.keys(MUSCLE_TARGETS).map((m) => `
+            <div class="row priority-row">
+              <span>${MUSCLE_LABELS[m]}</span>
+              <div class="segmented" style="width:210px;" role="group" aria-label="${MUSCLE_LABELS[m]} priority">
+                ${["grow", "maintain", "skip"].map((p) => `<button data-action="set-priority" data-muscle="${m}" data-value="${p}" class="${musclePriority(m) === p ? "active" : ""}" aria-pressed="${musclePriority(m) === p}">${PRIORITY_LABELS[p]}</button>`).join("")}
+              </div>
+            </div>`).join("")}
+          <div class="tiny muted" style="margin-top:8px;">Grow: the coach pushes volume and exercise choice. Maintain: it speaks up only below about half the growth range. Skip: it stays quiet.</div>
         </div>
       </div>
 
@@ -3975,7 +4095,31 @@
       saveActiveWorkout();
     });
     startWorkoutClock();
+    markNextSet();
   }
+
+  // ---------- Screen wake lock ----------
+  // Held only while the workout screen is showing. The browser drops it
+  // whenever the app is hidden, so it's re-requested on return. Unsupported
+  // or refused (e.g. Low Power Mode) is a silent no-op.
+  let wakeLock = null, wakeLockPending = false;
+  async function syncWakeLock() {
+    const want = !!state.activeWorkout && state.settings.keepAwake !== false && parseHash().route === "workout-active" && document.visibilityState === "visible";
+    if (!want) {
+      if (wakeLock) { const l = wakeLock; wakeLock = null; l.release().catch(() => {}); }
+      return;
+    }
+    if (wakeLock || wakeLockPending || !navigator.wakeLock) return;
+    wakeLockPending = true;
+    try {
+      const l = await navigator.wakeLock.request("screen");
+      wakeLock = l;
+      l.addEventListener("release", () => { if (wakeLock === l) wakeLock = null; });
+    } catch (e) { /* refused */ }
+    wakeLockPending = false;
+    if (wakeLock && parseHash().route !== "workout-active") syncWakeLock();
+  }
+  document.addEventListener("visibilitychange", syncWakeLock);
 
   // ---------- Live workout duration clock ----------
   // Ticks the elapsed-time readout in the workout-active topbar once a
@@ -4038,9 +4182,73 @@
     const n = Math.max(REST_PAUSE_MINIS, mini.length);
     const inputs = Array.from({ length: n }, (_, i) => `<input class="set-input mini-input" inputmode="numeric" type="number" step="1" min="0" data-action="set-mini" data-exidx="${exIdx}" data-setidx="${setIdx}" data-miniidx="${i}" value="${mini[i] > 0 ? mini[i] : ""}" placeholder="${prevMinis[i] || "—"}" aria-label="Mini-set ${i + 1} reps" />`).join("");
     return `
-            <tr class="set-row mini-row ${s.completed ? "completed" : ""}">
+            <tr class="set-row mini-row ${s.completed ? "completed" : ""}" data-exidx="${exIdx}" data-setidx="${setIdx}">
               <td colspan="${cols}"><div class="mini-wrap"><span class="mini-label">Mini-sets</span>${inputs}</div></td>
             </tr>`;
+  }
+
+  // The set to do next: the superset partner first, then the rest of this
+  // exercise, then later exercises, then anything skipped earlier.
+  let lastCheckedSet = null; // {ex, set} object refs, so reorders don't matter
+  function nextSetRef() {
+    const w = state.activeWorkout;
+    if (!w || !w.exercises.length) return null;
+    const firstOpen = (i) => { const s = w.exercises[i].sets.findIndex((x) => !x.completed); return s < 0 ? null : { exIdx: i, setIdx: s }; };
+    let from = lastCheckedSet ? w.exercises.indexOf(lastCheckedSet.ex) : -1;
+    const order = [];
+    if (from >= 0) {
+      const id = supersetInfoFor(w.exercises, from) ? w.exercises[from].supersetId : null;
+      if (id) {
+        let a = from, b = from;
+        while (a > 0 && w.exercises[a - 1].supersetId === id) a--;
+        while (b < w.exercises.length - 1 && w.exercises[b + 1].supersetId === id) b++;
+        for (let i = from + 1; i <= b; i++) order.push(i);
+        for (let i = a; i <= from; i++) order.push(i);
+      } else order.push(from);
+    } else from = 0;
+    for (let i = from; i < w.exercises.length; i++) order.push(i);
+    for (let i = 0; i < from; i++) order.push(i);
+    for (const i of order) { const n = firstOpen(i); if (n) return n; }
+    return null;
+  }
+
+  // Moves the "next set" highlight without touching anything else.
+  function markNextSet(scroll) {
+    const n = parseHash().route === "workout-active" ? nextSetRef() : null;
+    document.querySelectorAll("#workout-exercises .set-row").forEach((tr) => {
+      tr.classList.toggle("next-up", !!n && +tr.dataset.exidx === n.exIdx && +tr.dataset.setidx === n.setIdx);
+    });
+    if (!scroll || !n) return;
+    const row = document.querySelector("#workout-exercises .set-row.next-up");
+    if (!row) return;
+    const box = row.getBoundingClientRect();
+    if (box.top < 90 || box.bottom > window.innerHeight - 110) row.scrollIntoView({ block: "center", behavior: prefersReducedMotion ? "auto" : "smooth" });
+  }
+
+  // Reflects one set's completed state in place, leaving the rest of the
+  // screen (scroll, focus, running animations) alone.
+  function patchSetRow(exIdx, setIdx) {
+    const s = state.activeWorkout.exercises[exIdx].sets[setIdx];
+    document.querySelectorAll(`#workout-exercises .set-row[data-exidx="${exIdx}"][data-setidx="${setIdx}"]`).forEach((tr) => {
+      tr.classList.toggle("completed", !!s.completed);
+      tr.classList.toggle("just-done", !!s.completed);
+      const check = tr.querySelector(".set-check");
+      if (check) check.classList.toggle("checked", !!s.completed);
+      const w = tr.querySelector('[data-action="set-weight"]'), r = tr.querySelector('[data-action="set-reps"]');
+      if (w && w.value === "" && s.weight !== "") w.value = weightToDisplay(s.weight);
+      if (r && r.value === "" && s.reps !== "") r.value = s.reps;
+    });
+  }
+
+  // Rebuilds a single exercise card (sets added, removed or retyped).
+  function patchExerciseBlock(exIdx) {
+    const w = state.activeWorkout;
+    const old = document.querySelector(`#workout-exercises > .exercise-block[data-exidx="${exIdx}"]`);
+    if (!old || !w.exercises[exIdx]) { render(); return; }
+    const tmp = document.createElement("div");
+    tmp.innerHTML = renderExerciseBlock(w.exercises[exIdx], exIdx, supersetInfoFor(w.exercises, exIdx));
+    old.replaceWith(tmp.firstElementChild);
+    markNextSet();
   }
 
   function renderExerciseBlock(ex, exIdx, ssInfo) {
@@ -4079,7 +4287,7 @@
             const tl = setTypeLabel(s, workingNum);
             const prevLabel = isWarmup ? "—" : previousSetLabel(ex.exerciseId, workingNum - 1);
             return `
-            <tr class="set-row ${s.completed ? "completed" : ""} ${isWarmup ? "warmup" : ""}">
+            <tr class="set-row ${s.completed ? "completed" : ""} ${isWarmup ? "warmup" : ""}" data-exidx="${exIdx}" data-setidx="${setIdx}">
               <td><button class="set-num set-num-btn ${tl.cls}" data-action="set-type-menu" data-exidx="${exIdx}" data-setidx="${setIdx}" aria-label="Set type">${tl.text}</button></td>
               <td class="set-prev">${prevLabel}</td>
               <td><input class="set-input" inputmode="decimal" type="number" step="0.5" data-action="set-weight" data-exidx="${exIdx}" data-setidx="${setIdx}" value="${s.weight === "" ? "" : weightToDisplay(s.weight)}" placeholder="—" /></td>
@@ -4123,15 +4331,25 @@
     if (!w) { navigate("home"); return; }
     const setCount = w.exercises.reduce((n, e) => n + e.sets.length, 0);
     const hasPr = w.prCount > 0;
+    const prs = w.prs || [];
     const hasEffort = typeof w.effortScore === "number";
     appEl.innerHTML = `
-      <div class="complete-wrap">
-        <div class="complete-icon">${ICONS.check}</div>
+      <div class="complete-wrap ${prs.length ? "is-pr" : ""}">
+        ${prs.length ? `
+        <div class="pr-moment">
+          <div class="pr-label">New personal record${prs.length > 1 ? "s" : ""}</div>
+          ${prs.slice(0, 3).map((p, i) => `
+          <div class="pr-lift" style="--i:${i}">
+            <div class="pr-weight">${weightToDisplay(p.weight)}<span> ${unitLabel()}</span></div>
+            <div class="pr-name">${escapeHtml(p.name)} <span class="pr-gain">+${roundClean(weightToDisplay(p.weight) - weightToDisplay(p.prev))}</span></div>
+          </div>`).join("")}
+          ${prs.length > 3 ? `<div class="small muted">and ${prs.length - 3} more</div>` : ""}
+        </div>` : `<div class="complete-icon">${ICONS.check}</div>`}
         <div class="complete-title">Workout complete</div>
         <div class="complete-subtitle">${escapeHtml(w.name)} · ${fmtDate(w.date)}</div>
         ${hasEffort ? renderEffortRing(w.effortScore) : ""}
         ${hasEffort ? renderEffortBreakdown(w.effortBreakdown) : ""}
-        ${hasPr ? `<div class="complete-pr-banner">${w.prCount} new PR${w.prCount > 1 ? "s" : ""} today</div>` : ""}
+        ${hasPr && !prs.length ? `<div class="complete-pr-banner">${w.prCount} new PR${w.prCount > 1 ? "s" : ""} today</div>` : ""}
         <div class="complete-stats">
           <div class="stat-card"><div class="stat-label">Duration</div><div class="stat-value">${fmtDuration(w.durationSec)}</div></div>
           <div class="stat-card"><div class="stat-label">Volume</div><div class="stat-value">${totalVolume(w)} ${unitLabel()}</div></div>
@@ -4149,8 +4367,7 @@
     if (hasEffort) initEffortRing(document.getElementById("effort-ring"));
   }
 
-  // Renders a circular progress ring (teal -> orange, matching the app
-  // icon's palette) with the effort score centered inside it. Markup only
+  // Renders a circular progress ring (indigo family) with the effort score centered inside it. Markup only
   // — call initEffortRing after inserting it into the DOM to animate the
   // fill and get a crisp "counting up" feel instead of popping in static.
   function renderEffortRing(score) {
@@ -4160,8 +4377,8 @@
         <svg viewBox="0 0 120 120" class="effort-ring-svg" role="img" aria-label="Effort score ${score} out of 100">
           <defs>
             <linearGradient id="effortRingGrad" x1="0" y1="1" x2="1" y2="0">
-              <stop offset="0%" stop-color="var(--chart-weight)" />
-              <stop offset="100%" stop-color="var(--chart-time)" />
+              <stop offset="0%" stop-color="var(--accent)" />
+              <stop offset="100%" stop-color="var(--accent-2)" />
             </linearGradient>
           </defs>
           <circle cx="60" cy="60" r="${r}" class="effort-ring-track" />
@@ -4234,8 +4451,10 @@
     if (!w) { navigate("history"); return; }
     appEl.innerHTML = `
       <div class="topbar"><button class="back-btn" data-action="back">‹ Back</button></div>
+      <div class="detail-head">
       <h1>${escapeHtml(w.name)}</h1>
-      <div class="small muted" style="margin-top:-12px; margin-bottom:16px;">${fmtDate(w.date)} · ${fmtDuration(w.durationSec)}${typeof w.effortScore === "number" ? ` · ${w.effortScore}% effort` : ""}${w.prCount ? ` · ${w.prCount} PR${w.prCount > 1 ? "s" : ""}` : ""}</div>
+      <div class="small muted" style="margin-top:-12px;">${fmtDate(w.date)} · ${fmtDuration(w.durationSec)}${typeof w.effortScore === "number" ? ` · ${w.effortScore}% effort` : ""}${w.prCount ? ` · ${w.prCount} PR${w.prCount > 1 ? "s" : ""}` : ""}</div>
+      </div>
       ${w.exercises.map((ex) => {
         let workingNum = 0;
         const showRpe = ex.sets.some((s) => s.rpe != null);
@@ -4298,9 +4517,9 @@
   // Every bottom sheet (the confirm/menu/set-type/plate "card" sheets, plus
   // the exercise picker and new-exercise modal) can be dragged down from its
   // handle to dismiss, same as a native action sheet. A drag only starts
-  // when the pointerdown target is inside `grabZoneSelector` (the visible
-  // grabber pill, or the picker's topbar) — never from a tap on a button/
-  // input/list row elsewhere in the sheet. `sheetSelector` is the element
+  // when the pointerdown target is inside `grabZoneSelector` (the whole card
+  // for action sheets, the topbar for pickers) and only after 6px of travel,
+  // so plain taps on buttons still land. `sheetSelector` is the element
   // that actually slides: a nested .confirm-card for the confirm-family
   // overlays, or null for the picker overlays (which slide as a whole,
   // there's no separate inner card). Dismissal re-triggers the overlay's
@@ -4312,6 +4531,8 @@
       const overlay = e.target.closest(overlaySelector);
       if (!overlay || !overlay.classList.contains("open")) return;
       if (!e.target.closest(grabZoneSelector)) return;
+      // Fields and scrubbable charts keep their own gestures.
+      if (e.target.closest("input, textarea, select, .chart-wrap")) return;
       const sheet = sheetSelector ? overlay.querySelector(sheetSelector) : overlay;
       const dismissBtn = overlay.querySelector("[data-sheet-dismiss]");
       if (!sheet || !dismissBtn) return;
@@ -4340,7 +4561,8 @@
         if (dt > 0) velocity = (ev.clientY - lastY) / dt;
         lastY = ev.clientY;
         lastT = now;
-        sheet.style.transform = `translateY(${Math.max(0, dy)}px)`;
+        // Follows the finger down; pulls up against a stiffening rubber band.
+        sheet.style.transform = `translateY(${dy > 0 ? dy : -Math.min(14, Math.sqrt(-dy) * 1.6)}px)`;
       }
       function onUp(ev) {
         if (ev.pointerId !== pointerId) return;
@@ -4366,7 +4588,7 @@
       document.addEventListener("pointercancel", onCancel);
     }, { passive: true });
   }
-  initSheetDrag(".confirm-overlay", ".confirm-card", ".confirm-card-handle");
+  initSheetDrag(".confirm-overlay", ".confirm-card", ".confirm-card");
   initSheetDrag(".picker-overlay", null, ".picker-handle, .picker-topbar");
 
   // ---------- Event delegation ----------
@@ -4587,6 +4809,14 @@
         state.settings.showRpe = t.dataset.value === "on";
         saveSettings(); render();
         break;
+      case "set-keep-awake":
+        state.settings.keepAwake = t.dataset.value === "on";
+        saveSettings(); render();
+        break;
+      case "set-priority":
+        state.settings.musclePriority = { ...(state.settings.musclePriority || {}), [t.dataset.muscle]: t.dataset.value };
+        saveSettings(); render();
+        break;
       case "set-rest-enabled":
         state.settings.restTimerEnabled = t.dataset.value === "on";
         saveSettings(); render();
@@ -4672,13 +4902,13 @@
       case "add-set": {
         const ex = state.activeWorkout.exercises[parseInt(t.dataset.exidx, 10)];
         ex.sets.push({ weight: "", reps: "", completed: false });
-        saveActiveWorkout(); render();
+        saveActiveWorkout(); patchExerciseBlock(parseInt(t.dataset.exidx, 10));
         break;
       }
       case "remove-set": {
         const ex = state.activeWorkout.exercises[parseInt(t.dataset.exidx, 10)];
         ex.sets.splice(parseInt(t.dataset.setidx, 10), 1);
-        saveActiveWorkout(); render();
+        saveActiveWorkout(); patchExerciseBlock(parseInt(t.dataset.exidx, 10));
         break;
       }
       case "workout-ex-menu":
@@ -4694,9 +4924,10 @@
           if (s.reps === "") s.reps = 0;
           if (!s.isWarmup && state.settings.restTimerEnabled) startRestTimer();
         }
-        saveActiveWorkout(); render();
-        // One-shot completion pop on just the tapped check (re-query after
-        // render, since render() rebuilt the DOM).
+        if (s.completed) lastCheckedSet = { ex, set: s };
+        saveActiveWorkout();
+        patchSetRow(exIdx, setIdx);
+        markNextSet(s.completed);
         if (s.completed) {
           const btn = document.querySelector(`.set-check[data-exidx="${exIdx}"][data-setidx="${setIdx}"]`);
           if (btn) { btn.classList.add("set-pop"); setTimeout(() => btn.classList.remove("set-pop"), 460); }
@@ -4768,7 +4999,14 @@
       const file = t.files[0];
       t.value = ""; // reset so re-selecting the same file still fires change
       importData(file);
-        } else if (t.dataset.action === "set-bodyweight") {
+    } else if (t.dataset.action === "set-counts-as") {
+      const ex = state.customExercises.find((x) => x.id === t.dataset.id);
+      if (!ex) return;
+      if (t.value) ex.countsAs = t.value; else delete ex.countsAs;
+      DB.put("exercises", ex);
+      _suggestMemo = null;
+      showToast("Saved");
+    } else if (t.dataset.action === "set-bodyweight") {
       // Log a dated bodyweight entry on commit (blur/enter), not per keystroke.
       if (t.value === "") return;
       const lb = weightFromDisplay(t.value);
@@ -5341,7 +5579,7 @@
     if (s.type !== "restpause") delete s.mini;
     saveActiveWorkout();
     closeSetTypeMenu();
-    render();
+    patchExerciseBlock(exIdx);
   });
 
   // ---------- Supersets & warm-up ramp ----------

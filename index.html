@@ -40,6 +40,17 @@
     </span>
     <span class="tab-label">History</span>
   </button>
+  <!-- Start button: opens the activity picker sheet. In the bar rather than
+       floating, so it never covers content. Not a .tab (no route). -->
+  <button id="fab-start" class="tab-start" aria-label="Start a workout or activity">
+    <span class="tab-start-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="5" x2="12" y2="19"/>
+        <line x1="5" y1="12" x2="19" y2="12"/>
+      </svg>
+    </span>
+    <span class="tab-label">Start</span>
+  </button>
   <button class="tab" data-route="analytics">
     <span class="tab-icon">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -71,16 +82,6 @@
   <svg id="profile-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <circle cx="12" cy="8.5" r="3.5"/>
     <path d="M4.5 20c1.4-3.6 4.4-5.5 7.5-5.5s6.1 1.9 7.5 5.5"/>
-  </svg>
-</button>
-
-<!-- Start FAB — replaces the old bottom-right Settings tab slot and the
-     Home "+ Start empty workout" button with one visually distinct (pink,
-     circular, floating) entry point into the activity picker sheet. -->
-<button id="fab-start" class="fab-start" aria-label="Start a workout or activity">
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-    <line x1="12" y1="5" x2="12" y2="19"/>
-    <line x1="5" y1="12" x2="19" y2="12"/>
   </svg>
 </button>
 
