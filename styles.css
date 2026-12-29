@@ -1752,7 +1752,7 @@ input[type="number"] {
   cursor: pointer;
 }
 .cal-nav:disabled { opacity: 0.3; }
-.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(44px, 1fr); gap: 4px; }
 .cal-dow { text-align: center; font-size: var(--fs-2xs); color: var(--text-3); font-weight: var(--fw-medium); padding-bottom: 4px; }
 .cal-cell {
   aspect-ratio: 1;
@@ -2115,3 +2115,15 @@ body.has-workout-mini .rest-timer-bar { display: none; }
 .week-track { height: 6px; margin: 6px 0 4px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
 .week-fill { height: 100%; border-radius: 3px; background: var(--accent-2); }
 .week-fill.met { background: var(--success); }
+
+/* Calendar: weekly focus bars at the end of each row */
+.cal-week { display: flex; align-items: flex-end; justify-content: center; gap: 4px; min-height: 100%; padding: 6px 4px; margin-left: 4px; border-left: 1px solid var(--border); }
+.cal-week.has-data:active { background: var(--surface-2); }
+.cal-bar { display: flex; align-items: flex-end; width: 6px; height: 100%; min-height: 24px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.cal-bar > span { display: block; width: 100%; border-radius: 3px; background: var(--accent-2); }
+.cal-bar > span.met { background: var(--success); }
+.cal-week-num { align-self: center; font-size: var(--fs-xs); font-weight: var(--fw-bold); color: var(--text-2); }
+.cal-week-note { margin-top: 12px; }
+/* Four History tabs on narrow phones */
+#app > .segmented button { min-width: 0; padding-left: 4px; padding-right: 4px; }
+@media (max-width: 360px) { #app > .segmented { gap: 2px; padding: 3px; } #app > .segmented button { font-size: 12px; } }

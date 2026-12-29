@@ -3104,6 +3104,24 @@
     openInfoSheet(label, rows);
   }
 
+  // End-of-row cell on the calendar: one bar per focus muscle, filled toward
+  // its weekly goal and green once met. Opens that week in the Weeks tab.
+  const CAL_WEEK_BARS = 4;
+  function calWeekCellHtml(mondayMs) {
+    const offset = Math.round((mondayMs - mondayOf(Date.now())) / (7 * 86400000));
+    const list = offset <= 0 ? workoutsInWeek(offset) : [];
+    if (!list.length) return `<div class="cal-week"></div>`;
+    const totals = fractionalVolume(list).total;
+    const focus = musclesWith("grow").slice(0, CAL_WEEK_BARS);
+    const sets = list.reduce((n, w) => n + w.exercises.reduce((k, e) => k + countSets(workingSets(e)), 0), 0);
+    const label = focus.length
+      ? focus.map((m) => `${MUSCLE_LABELS[m]} ${fmtSets(totals[m] || 0)} of ${focusRange(m)[0]} sets`).join(", ")
+      : `${sets} sets`;
+    return `<button class="cal-week has-data" data-action="open-week" data-offset="${offset}" aria-label="${weekLabel(offset)}: ${label}">${focus.length
+      ? focus.map((m) => { const goal = focusRange(m)[0], v = totals[m] || 0; return `<span class="cal-bar"><span class="${v >= goal ? "met" : ""}" style="height:${Math.min(100, (100 * v) / goal).toFixed(0)}%"></span></span>`; }).join("")
+      : `<span class="cal-week-num">${sets}</span>`}</button>`;
+  }
+
   function renderCalendarInto(body) {
     const days = workoutDaySet();
     const volumes = dayVolumeMap();
@@ -3117,13 +3135,20 @@
     let cells = "";
     for (let i = 0; i < firstDow; i++) cells += `<div class="cal-cell cal-empty"></div>`;
     let monthCount = 0;
+    // Closes a row with its week summary. Weeks that straddle two months show
+    // the whole week's sets in both.
+    const weekCell = (d) => calWeekCellHtml(mondayOf(new Date(year, month, d, 12).getTime()));
     for (let d = 1; d <= daysInMonth; d++) {
       const ds = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       const has = days.has(ds); if (has) monthCount++;
       const tierClass = has ? `tier-${dayVolumeTier(volumes.get(ds) || 0, maxVolume)}` : "";
       cells += `<div class="cal-cell ${has ? "cal-active card-tap" : ""} ${tierClass} ${ds === todayStr ? "cal-today" : ""}" ${has ? `data-action="open-day" data-date="${ds}"` : ""}><span>${d}</span></div>`;
+      const col = (firstDow + d - 1) % 7;
+      if (col === 6) cells += weekCell(d);
+      else if (d === daysInMonth) cells += `<div class="cal-cell cal-empty"></div>`.repeat(6 - col) + weekCell(d);
     }
-    const dow = ["M", "T", "W", "T", "F", "S", "S"].map((d) => `<div class="cal-dow">${d}</div>`).join("");
+    const calFocus = musclesWith("grow");
+    const dow = ["M", "T", "W", "T", "F", "S", "S"].map((d) => `<div class="cal-dow">${d}</div>`).join("") + `<div class="cal-dow">Wk</div>`;
     body.innerHTML = `
       <div class="cal-stats">
         <div class="stat-card"><div class="stat-label">Streak</div><div class="stat-value">${weekStreak()} wk</div></div>
@@ -3136,6 +3161,9 @@
         <button class="cal-nav" data-action="cal-next" ${calendarMonthOffset >= 0 ? "disabled" : ""} aria-label="Next month">›</button>
       </div>
       <div class="cal-grid">${dow}${cells}</div>
+      <div class="tiny muted cal-week-note">${calFocus.length
+        ? `Wk bars, left to right: ${calFocus.slice(0, CAL_WEEK_BARS).map((m) => MUSCLE_LABELS[m].toLowerCase()).join(", ")}. Full and green means you hit the weekly goal.${calFocus.length > CAL_WEEK_BARS ? ` Only the first ${CAL_WEEK_BARS} focus muscles fit here.` : ""}`
+        : "Wk shows total sets for the week."} Tap a week for every muscle.</div>
     `;
   }
 
@@ -4946,6 +4974,7 @@
       case "week-prev": weekOffset--; render(); break;
       case "week-next": if (weekOffset < 0) { weekOffset++; render(); } break;
       case "week-muscle": openWeekMuscleSheet(t.dataset.muscle); break;
+      case "open-week": weekOffset = parseInt(t.dataset.offset, 10) || 0; navigate("history", { tab: "weeks" }); break;
       case "open-this-week": weekOffset = 0; navigate("history", { tab: "weeks" }); break;
       case "cal-prev": calendarMonthOffset--; render(); break;
       case "cal-next": if (calendarMonthOffset < 0) { calendarMonthOffset++; render(); } break;
