@@ -2784,7 +2784,7 @@
       </div>
       <div class="metric-tiles">
         <div class="metric-tile metric-tile-tap" data-action="go-calendar"><span class="metric-tile-label">Streak</span><div class="metric-tile-value">${streak} wk</div></div>
-        <div class="metric-tile metric-tile-tap" data-action="history-tab" data-tab="workouts"><span class="metric-tile-label">This week</span><div class="metric-tile-value">${sessions} session${sessions === 1 ? "" : "s"}</div></div>
+        <div class="metric-tile metric-tile-tap" data-action="open-this-week"><span class="metric-tile-label">This week</span><div class="metric-tile-value">${sessions} session${sessions === 1 ? "" : "s"}</div></div>
       </div>`;
   }
 
@@ -2892,6 +2892,7 @@
       <div class="topbar"><h1>History</h1></div>
       <div class="segmented" style="margin-bottom:16px;">
         <button data-action="history-tab" data-tab="workouts" class="${tab === "workouts" ? "active" : ""}">Workouts</button>
+        <button data-action="history-tab" data-tab="weeks" class="${tab === "weeks" ? "active" : ""}">Weeks</button>
         <button data-action="history-tab" data-tab="exercises" class="${tab === "exercises" ? "active" : ""}">Exercises</button>
         <button data-action="history-tab" data-tab="calendar" class="${tab === "calendar" ? "active" : ""}">Calendar</button>
       </div>
@@ -2900,6 +2901,10 @@
     const body = document.getElementById("history-body");
     if (tab === "calendar") {
       renderCalendarInto(body);
+      return;
+    }
+    if (tab === "weeks") {
+      renderWeeksInto(body);
       return;
     }
     if (tab === "workouts") {
@@ -2958,6 +2963,118 @@
     }
   }
 
+  // ---------- History → Weeks: sets per muscle for any past week ----------
+  let weekOffset = 0; // 0 = this week, negative = past
+
+  // Monday-to-Monday bounds, stepped by calendar date so DST weeks line up.
+  function weekBounds(offset) {
+    const a = new Date(mondayOf(Date.now())); a.setDate(a.getDate() + offset * 7);
+    const b = new Date(a); b.setDate(b.getDate() + 7);
+    return [a.getTime(), b.getTime()];
+  }
+  function workoutsInWeek(offset) {
+    const [a, b] = weekBounds(offset);
+    return state.workouts.filter((w) => { const t = new Date(w.date).getTime(); return t >= a && t < b; });
+  }
+  function firstWeekOffset() {
+    if (!state.workouts.length) return 0;
+    const first = Math.min(...state.workouts.map((w) => new Date(w.date).getTime()));
+    return Math.min(0, Math.round((mondayOf(first) - mondayOf(Date.now())) / (7 * 86400000)));
+  }
+  // Per muscle: total fractional sets, the direct share, and which exercises
+  // they came from. Totals always match fractionalVolume().
+  function weekMuscleDetail(workouts) {
+    const out = {};
+    for (const w of workouts) for (const e of w.exercises) {
+      const ex = exerciseById(e.exerciseId);
+      const n = countSets(workingSets(e));
+      if (!ex || !n) continue;
+      const mm = exerciseMuscles(ex);
+      const add = (m, credit, direct) => {
+        const o = (out[m] = out[m] || { total: 0, direct: 0, from: {} });
+        o.total += credit;
+        if (direct) o.direct += n;
+        const f = (o.from[ex.id] = o.from[ex.id] || { name: ex.name, sets: 0, credit: 0, direct });
+        f.sets += n; f.credit += credit;
+      };
+      mm.p.forEach((m) => add(m, n, true));
+      mm.s.forEach((m) => { if (!mm.p.includes(m)) add(m, n * 0.5, false); });
+    }
+    return out;
+  }
+  function fmtSets(v) { return Number.isInteger(v) ? String(v) : v.toFixed(1); }
+  function weekLabel(offset) {
+    const [a, b] = weekBounds(offset);
+    const end = new Date(b); end.setDate(end.getDate() - 1);
+    const o = { month: "short", day: "numeric" };
+    const y = new Date(a).getFullYear() !== new Date().getFullYear() ? `, ${new Date(a).getFullYear()}` : "";
+    return `${new Date(a).toLocaleDateString(undefined, o)} – ${end.toLocaleDateString(undefined, o)}${y}`;
+  }
+
+  function renderWeeksInto(body) {
+    if (!state.workouts.length) {
+      body.innerHTML = emptyStateHtml("No weeks yet", "Log a workout and its sets per muscle show up here.", "history");
+      return;
+    }
+    const min = firstWeekOffset();
+    weekOffset = Math.max(min, Math.min(0, weekOffset));
+    const list = workoutsInWeek(weekOffset);
+    const now = weekMuscleDetail(list), prev = weekMuscleDetail(workoutsInWeek(weekOffset - 1));
+    const hasPrev = weekOffset > min;
+    const row = (m) => {
+      const d = now[m] || { total: 0, direct: 0 };
+      const focus = MUSCLE_TARGETS[m] && musclePriority(m) === "grow";
+      const goal = focus ? focusRange(m)[0] : null;
+      const met = focus && d.total >= goal;
+      const diff = d.total - (prev[m] ? prev[m].total : 0);
+      const other = d.total - d.direct;
+      const parts = [];
+      if (d.total > 0) parts.push(!d.direct ? "All from other lifts" : other > 0 ? `${fmtSets(d.direct)} direct + ${fmtSets(other)} from other lifts` : `${fmtSets(d.direct)} direct`);
+      if (weekOffset < 0 && hasPrev && diff !== 0) parts.push(`${diff > 0 ? "up" : "down"} ${fmtSets(Math.abs(diff))} on the week before`);
+      const pct = Math.min(100, (100 * d.total) / (goal || STIM_SCALE));
+      return `
+        <div class="week-row ${d.total > 0 ? "card-tap" : ""}" ${d.total > 0 ? `data-action="week-muscle" data-muscle="${m}"` : ""}>
+          <div class="week-row-head">
+            <span class="week-muscle">${MUSCLE_LABELS[m]}</span>
+            <span class="week-sets ${met ? "met" : ""}">${met ? "✓ " : ""}${fmtSets(d.total)}<span class="muted">${goal ? ` / ${goal}` : ""} set${!goal && d.total === 1 ? "" : "s"}</span></span>
+          </div>
+          <div class="week-track"><div class="week-fill ${met ? "met" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
+          ${parts.length ? `<div class="tiny muted">${parts.join(" · ")}</div>` : ""}
+        </div>`;
+    };
+    const focus = musclesWith("grow");
+    const rest = Object.keys(MUSCLE_LABELS).filter((m) => !focus.includes(m)).sort((x, y) => (now[y] ? now[y].total : 0) - (now[x] ? now[x].total : 0));
+    const trained = rest.filter((m) => now[m]);
+    const untrained = rest.filter((m) => !now[m] && MUSCLE_TARGETS[m]);
+    const setsLogged = list.reduce((n, w) => n + w.exercises.reduce((k, e) => k + countSets(workingSets(e)), 0), 0);
+    body.innerHTML = `
+      <div class="cal-head">
+        <button class="cal-nav" data-action="week-prev" ${weekOffset <= min ? "disabled" : ""} aria-label="Previous week">‹</button>
+        <span class="cal-month week-title">${weekLabel(weekOffset)}<span class="tiny muted">${weekOffset === 0 ? "This week so far" : weekOffset === -1 ? "Last week" : `${-weekOffset} weeks ago`}</span></span>
+        <button class="cal-nav" data-action="week-next" ${weekOffset >= 0 ? "disabled" : ""} aria-label="Next week">›</button>
+      </div>
+      <div class="small muted" style="text-align:center; margin-bottom:12px;">${list.length} workout${list.length === 1 ? "" : "s"} · ${setsLogged} set${setsLogged === 1 ? "" : "s"}</div>
+      ${focus.length ? `<h3>Focus</h3><div class="card">${focus.map(row).join("")}</div>` : ""}
+      ${trained.length ? `<h3>Everything else</h3><div class="card">${trained.map(row).join("")}</div>` : ""}
+      ${untrained.length ? `<div class="small muted" style="margin-bottom:12px;">Not trained: ${untrained.map((m) => MUSCLE_LABELS[m].toLowerCase()).join(", ")}</div>` : ""}
+      ${list.length ? `<h3>Workouts</h3>${list.map((w) => `
+        <div class="card card-tap" data-action="view-workout" data-id="${w.id}">
+          <div class="row"><div style="font-weight:700;">${escapeHtml(w.name)}</div><div class="small muted">${fmtDate(w.date)} · ${fmtDuration(w.durationSec)}</div></div>
+        </div>`).join("")}` : ""}
+      <div class="tiny muted">A set counts 1 for the muscle it targets and 0.5 for muscles that help. Goals shown are your current ones.</div>
+    `;
+  }
+
+  function openWeekMuscleSheet(m) {
+    const d = weekMuscleDetail(workoutsInWeek(weekOffset))[m];
+    if (!d) return;
+    const from = Object.values(d.from).sort((a, b) => b.credit - a.credit);
+    openInfoSheet(`${MUSCLE_LABELS[m]} · ${weekLabel(weekOffset)}`, `
+      ${from.map((f) => `<div class="info-stat-row"><span>${escapeHtml(f.name)}<span class="tiny muted" style="display:block;">${f.sets} set${f.sets === 1 ? "" : "s"}${f.direct ? "" : ", half credit"}</span></span><strong>${fmtSets(f.credit)}</strong></div>`).join("")}
+      <div class="info-stat-row"><span>Total</span><strong>${fmtSets(d.total)}</strong></div>
+    `);
+  }
+
   // Which month the History calendar shows: 0 = current, negative = past.
   let calendarMonthOffset = 0;
 
@@ -2987,6 +3104,24 @@
     openInfoSheet(label, rows);
   }
 
+  // End-of-row cell on the calendar: one bar per focus muscle, filled toward
+  // its weekly goal and green once met. Opens that week in the Weeks tab.
+  const CAL_WEEK_BARS = 4;
+  function calWeekCellHtml(mondayMs) {
+    const offset = Math.round((mondayMs - mondayOf(Date.now())) / (7 * 86400000));
+    const list = offset <= 0 ? workoutsInWeek(offset) : [];
+    if (!list.length) return `<div class="cal-week"></div>`;
+    const totals = fractionalVolume(list).total;
+    const focus = musclesWith("grow").slice(0, CAL_WEEK_BARS);
+    const sets = list.reduce((n, w) => n + w.exercises.reduce((k, e) => k + countSets(workingSets(e)), 0), 0);
+    const label = focus.length
+      ? focus.map((m) => `${MUSCLE_LABELS[m]} ${fmtSets(totals[m] || 0)} of ${focusRange(m)[0]} sets`).join(", ")
+      : `${sets} sets`;
+    return `<button class="cal-week has-data" data-action="open-week" data-offset="${offset}" aria-label="${weekLabel(offset)}: ${label}">${focus.length
+      ? focus.map((m) => { const goal = focusRange(m)[0], v = totals[m] || 0; return `<span class="cal-bar"><span class="${v >= goal ? "met" : ""}" style="height:${Math.min(100, (100 * v) / goal).toFixed(0)}%"></span></span>`; }).join("")
+      : `<span class="cal-week-num">${sets}</span>`}</button>`;
+  }
+
   function renderCalendarInto(body) {
     const days = workoutDaySet();
     const volumes = dayVolumeMap();
@@ -3000,13 +3135,20 @@
     let cells = "";
     for (let i = 0; i < firstDow; i++) cells += `<div class="cal-cell cal-empty"></div>`;
     let monthCount = 0;
+    // Closes a row with its week summary. Weeks that straddle two months show
+    // the whole week's sets in both.
+    const weekCell = (d) => calWeekCellHtml(mondayOf(new Date(year, month, d, 12).getTime()));
     for (let d = 1; d <= daysInMonth; d++) {
       const ds = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       const has = days.has(ds); if (has) monthCount++;
       const tierClass = has ? `tier-${dayVolumeTier(volumes.get(ds) || 0, maxVolume)}` : "";
       cells += `<div class="cal-cell ${has ? "cal-active card-tap" : ""} ${tierClass} ${ds === todayStr ? "cal-today" : ""}" ${has ? `data-action="open-day" data-date="${ds}"` : ""}><span>${d}</span></div>`;
+      const col = (firstDow + d - 1) % 7;
+      if (col === 6) cells += weekCell(d);
+      else if (d === daysInMonth) cells += `<div class="cal-cell cal-empty"></div>`.repeat(6 - col) + weekCell(d);
     }
-    const dow = ["M", "T", "W", "T", "F", "S", "S"].map((d) => `<div class="cal-dow">${d}</div>`).join("");
+    const calFocus = musclesWith("grow");
+    const dow = ["M", "T", "W", "T", "F", "S", "S"].map((d) => `<div class="cal-dow">${d}</div>`).join("") + `<div class="cal-dow">Wk</div>`;
     body.innerHTML = `
       <div class="cal-stats">
         <div class="stat-card"><div class="stat-label">Streak</div><div class="stat-value">${weekStreak()} wk</div></div>
@@ -3019,6 +3161,9 @@
         <button class="cal-nav" data-action="cal-next" ${calendarMonthOffset >= 0 ? "disabled" : ""} aria-label="Next month">›</button>
       </div>
       <div class="cal-grid">${dow}${cells}</div>
+      <div class="tiny muted cal-week-note">${calFocus.length
+        ? `Wk bars, left to right: ${calFocus.slice(0, CAL_WEEK_BARS).map((m) => MUSCLE_LABELS[m].toLowerCase()).join(", ")}. Full and green means you hit the weekly goal.${calFocus.length > CAL_WEEK_BARS ? ` Only the first ${CAL_WEEK_BARS} focus muscles fit here.` : ""}`
+        : "Wk shows total sets for the week."} Tap a week for every muscle.</div>
     `;
   }
 
@@ -4826,6 +4971,11 @@
       case "delete-workout": deleteWorkout(t.dataset.id); break;
       case "view-exercise": navigate("exercise-detail", { id: t.dataset.id }); break;
       case "history-tab": navigate("history", { tab: t.dataset.tab }); break;
+      case "week-prev": weekOffset--; render(); break;
+      case "week-next": if (weekOffset < 0) { weekOffset++; render(); } break;
+      case "week-muscle": openWeekMuscleSheet(t.dataset.muscle); break;
+      case "open-week": weekOffset = parseInt(t.dataset.offset, 10) || 0; navigate("history", { tab: "weeks" }); break;
+      case "open-this-week": weekOffset = 0; navigate("history", { tab: "weeks" }); break;
       case "cal-prev": calendarMonthOffset--; render(); break;
       case "cal-next": if (calendarMonthOffset < 0) { calendarMonthOffset++; render(); } break;
       case "new-exercise": handleNewExercise(); break;
