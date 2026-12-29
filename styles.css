@@ -1517,6 +1517,12 @@ input[type="number"] {
 .set-num-btn.warmup { color: var(--warmup); background: var(--warmup-bg); }
 .set-num-btn.dropset { color: #b9a6ff; background: rgba(185, 166, 255, 0.14); }
 .set-num-btn.failure { color: var(--danger); background: var(--danger-bg); }
+.set-num-btn.restpause { color: #5fc9d8; background: rgba(95, 201, 216, 0.14); }
+
+/* Rest-pause mini-set inputs, on their own row under the first set */
+.mini-wrap { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 4px 4px; }
+.mini-label { font-size: var(--fs-2xs); color: var(--text-3); margin-right: auto; white-space: nowrap; }
+.set-input.mini-input { width: 56px; }
 
 /* RPE input column — needs a guaranteed minimum width, not just a cap, or
    the browser's table auto-layout can squeeze it below what "8.5" needs
