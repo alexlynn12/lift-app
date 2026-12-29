@@ -24,7 +24,11 @@
     customExercises: [],
     routines: [],
     workouts: [],
-    // Set shape: {weight, reps, completed, isWarmup?, rpe?, type?}  type ∈ "drop"|"failure"
+    // Set shape: {weight, reps, completed, isWarmup?, rpe?, type?, mini?}
+    // type ∈ "drop"|"failure"|"restpause". For "restpause", reps is the first
+    // (activation) set only and mini is the reps of each mini-set, e.g.
+    // [4, 4, 3] — so every e1RM/PR/rank calculation that reads .reps is
+    // automatically free of the mini-sets.
     // Exercise shape may carry supersetId to group it with adjacent exercises.
     activeWorkout: null,
     // Cardio/other non-strength sessions — see ACTIVITY_TYPES below. Record
@@ -345,6 +349,13 @@
     return `${m}:${sec.toString().padStart(2, "0")}`;
   }
 
+  // Local-calendar YYYY-MM-DD. toISOString() is UTC, which files an evening
+  // workout under the next day anywhere west of Greenwich.
+  function localDay(d) {
+    const dt = d == null ? new Date() : new Date(d);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+  }
+
   function fmtDate(iso) {
     const d = new Date(iso);
     return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -661,7 +672,7 @@
       for (const e of w.exercises) {
         const ex = exerciseById(e.exerciseId);
         if (!ex) continue;
-        const working = e.sets.filter((s) => s.completed && !s.isWarmup).length;
+        const working = countSets(e.sets.filter((s) => s.completed && !s.isWarmup));
         if (working) counts[ex.muscle] = (counts[ex.muscle] || 0) + working;
       }
     }
@@ -703,7 +714,7 @@
   // cardio) was logged.
   function workoutDaySet() {
     const set = new Set();
-    for (const s of allSessions()) set.add(new Date(s.date).toISOString().slice(0, 10));
+    for (const s of allSessions()) set.add(localDay(s.date));
     return set;
   }
 
@@ -713,7 +724,7 @@
   function dayVolumeMap() {
     const map = new Map();
     for (const s of allSessions()) {
-      const ds = new Date(s.date).toISOString().slice(0, 10);
+      const ds = localDay(s.date);
       map.set(ds, (map.get(ds) || 0) + sessionLoad(s));
     }
     return map;
@@ -787,8 +798,8 @@
   function logBodyWeight(lb) {
     if (!(lb > 0)) return;
     const log = state.settings.bodyWeightLog || (state.settings.bodyWeightLog = []);
-    const today = new Date().toISOString().slice(0, 10);
-    const existing = log.find((e) => e.date.slice(0, 10) === today);
+    const today = localDay();
+    const existing = log.find((e) => localDay(e.date) === today);
     if (existing) existing.lb = lb;
     else log.push({ date: new Date().toISOString(), lb });
     log.sort((a, b) => new Date(a.date) - new Date(b.date));
@@ -1067,6 +1078,22 @@
     try { const sw = suggestedWeek(); return sw && sw.deload ? "Deload" : null; } catch (e) { return null; }
   }
 
+  // ---------- Rest-pause ----------
+  const REST_PAUSE_MINIS = 3;     // mini-set inputs shown per round
+  const REST_PAUSE_SET_VALUE = 2; // hard sets one full round counts as (estimate)
+  function miniSets(s) {
+    return s && s.type === "restpause" && Array.isArray(s.mini) ? s.mini.filter((n) => n > 0) : [];
+  }
+  function miniRepTotal(s) { return miniSets(s).reduce((a, b) => a + b, 0); }
+  function countSets(sets) {
+    return sets.reduce((n, s) => n + (miniSets(s).length ? REST_PAUSE_SET_VALUE : 1), 0);
+  }
+  // "12" for ordinary sets, "12+4/4/3" for a rest-pause round.
+  function repsLabel(s) {
+    const m = miniSets(s);
+    return m.length ? `${s.reps}+${m.join("/")}` : `${s.reps}`;
+  }
+
   function workingSets(e) { return e.sets.filter((s) => s.completed && !s.isWarmup && (s.reps || 0) > 0); }
 
   // { muscle: fractionalSets } for a list of workouts, plus the max any
@@ -1077,7 +1104,7 @@
       const sess = {};
       for (const e of w.exercises) {
         const ex = exerciseById(e.exerciseId);
-        const n = workingSets(e).length;
+        const n = countSets(workingSets(e));
         if (!ex || !n) continue;
         const mm = exerciseMuscles(ex);
         mm.p.forEach((m) => { sess[m] = (sess[m] || 0) + n; });
@@ -1460,7 +1487,7 @@
     if (!last) return { weight: "", note: "New pick — start with a weight you could do for ~2 more reps." };
     const top = Math.max(...last.map((s) => s.weight || 0));
     if (!(top > 0)) return { weight: "", note: "" };
-    const atTop = last.filter((s) => (s.weight || 0) === top).every((s) => s.reps >= repHi);
+    const atTop = last.filter((s) => (s.weight || 0) === top).every((s) => s.reps >= repHi && (s.type !== "restpause" || miniSets(s).length >= REST_PAUSE_MINIS));
     const d = difficultyInfo(ex);
     const inc = ex.equipment === "Bodyweight" ? 0 : d && d.parts && d.parts.m === 3 ? 10 : 5;
     return atTop && inc
@@ -1492,7 +1519,7 @@
     for (let k = 1; k <= 8; k++) {
       const a = weekStart - k * 7 * 86400000, b = a + 7 * 86400000;
       weekSets.push(prior.filter((w) => { const t = new Date(w.date).getTime(); return t >= a && t < b; })
-        .reduce((n, w) => n + w.exercises.reduce((m, e) => m + workingSets(e).length, 0), 0));
+        .reduce((n, w) => n + w.exercises.reduce((m, e) => m + countSets(workingSets(e)), 0), 0));
     }
     const avgSets = weekSets.filter((x) => x > 0).reduce((a, b) => a + b, 0) / Math.max(1, weekSets.filter((x) => x > 0).length);
     let hardStreak = 0;
@@ -1626,7 +1653,7 @@
     for (const d of days) d.exercises.sort((a, b) => rank[a.kind] - rank[b.kind] || (difficultyInfo(exerciseById(b.exerciseId)).points - difficultyInfo(exerciseById(a.exerciseId)).points));
 
     const value = {
-      weekStart, weekKey: new Date(weekStart).toISOString().slice(0, 10), splitName: split.name, deload, hardStreak,
+      weekStart, weekKey: localDay(weekStart), splitName: split.name, deload, hardStreak,
       e1rm, targets, days, basedOnWeeks: counts.length,
     };
     _suggestMemo = { key: memoKey, value };
@@ -1677,11 +1704,11 @@
     }
     const ins = trainingInsights();
     if (ins.length) { L.push("## My app's coach flags"); ins.forEach((i) => L.push(`- [${i.kind}] ${i.title}: ${i.body}`)); L.push(""); }
-    L.push("## Workouts, last 4 weeks (weight lb × reps @RPE; W = warm-up)");
+    L.push("## Workouts, last 4 weeks (weight lb × reps @RPE; W = warm-up; rest-pause +4/4/3 = mini-set reps after that set, whole round counted as 2 sets)");
     recent.slice().reverse().forEach((w) => {
-      L.push(`### ${new Date(w.date).toISOString().slice(0, 10)} · ${w.name}${typeof w.effortScore === "number" ? ` · effort ${w.effortScore}%` : ""}${w.durationSec ? ` · ${Math.round(w.durationSec / 60)} min` : ""}`);
+      L.push(`### ${localDay(w.date)} · ${w.name}${typeof w.effortScore === "number" ? ` · effort ${w.effortScore}%` : ""}${w.durationSec ? ` · ${Math.round(w.durationSec / 60)} min` : ""}`);
       w.exercises.forEach((e) => {
-        const sets = e.sets.filter((s) => s.completed).map((s) => `${s.isWarmup ? "W " : ""}${s.weight || 0}×${s.reps}${typeof s.rpe === "number" ? `@${s.rpe}` : ""}${s.type === "failure" ? " (fail)" : ""}`);
+        const sets = e.sets.filter((s) => s.completed).map((s) => `${s.isWarmup ? "W " : ""}${s.weight || 0}×${s.reps}${typeof s.rpe === "number" ? `@${s.rpe}` : ""}${s.type === "failure" ? " (fail)" : ""}${miniSets(s).length ? ` (rest-pause +${miniSets(s).join("/")})` : ""}`);
         if (sets.length) L.push(`- ${e.name}: ${sets.join(", ")}`);
       });
     });
@@ -1917,10 +1944,13 @@
     // than a model guess.
     if (set.type === "failure") rir = 0;
     else if (typeof set.rpe === "number" && set.rpe > 0) rir = Math.max(0, 10 - set.rpe);
+    // Rest-pause mini-sets all happen near failure; together they're credited
+    // as one extra hard set (max 5 effective reps), matching countSets().
+    const minis = miniRepTotal(set);
     return {
       rpe: Math.max(0, Math.min(10, 10 - rir)),
-      muscle: Math.max(0, Math.min(reps, 5 - rir)) * diff,
-      volume: (reps / (100 - pct * 100)) * diff,
+      muscle: (Math.max(0, Math.min(reps, 5 - rir)) + Math.min(minis, 5)) * diff,
+      volume: ((reps + minis) / (100 - pct * 100)) * diff,
     };
   }
 
@@ -2716,7 +2746,7 @@
   // as a number — totalVolume below is the formatted-string version.
   function volumeDisplayValue(workout) {
     let v = 0;
-    for (const e of workout.exercises) for (const s of e.sets) if (!s.isWarmup) v += (s.weight || 0) * (s.reps || 0);
+    for (const e of workout.exercises) for (const s of e.sets) if (!s.isWarmup) v += (s.weight || 0) * ((s.reps || 0) + miniRepTotal(s));
     return displayUnit() === "kg" ? lbToKg(v) : v;
   }
 
@@ -2804,7 +2834,7 @@
   // Calendar day tap: straight to the session if there's exactly one,
   // otherwise a quick-pick list (info sheet) of that day's sessions.
   function openDaySheet(dateStr) {
-    const sessions = allSessions().filter((s) => new Date(s.date).toISOString().slice(0, 10) === dateStr);
+    const sessions = allSessions().filter((s) => localDay(s.date) === dateStr);
     if (sessions.length === 0) return;
     if (sessions.length === 1) {
       const s = sessions[0];
@@ -2836,7 +2866,7 @@
     const monthName = base.toLocaleDateString(undefined, { month: "long", year: "numeric" });
     const firstDow = (new Date(year, month, 1).getDay() + 6) % 7; // Mon=0
     const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = localDay();
     let cells = "";
     for (let i = 0; i < firstDow; i++) cells += `<div class="cal-cell cal-empty"></div>`;
     let monthCount = 0;
@@ -3422,7 +3452,7 @@
         ${history.map((h) => `
           <div class="list-row">
             <span class="muted small">${fmtDate(h.date)}</span>
-            <span class="small">${h.sets.map((s) => `${s.isWarmup ? "W " : ""}${weightToDisplay(s.weight)}×${s.reps}`).join(", ")}</span>
+            <span class="small">${h.sets.map((s) => `${s.isWarmup ? "W " : ""}${weightToDisplay(s.weight)}×${repsLabel(s)}`).join(", ")}</span>
           </div>
         `).join("")}
       ` : ""}
@@ -3979,6 +4009,7 @@
     if (s.isWarmup) return { text: "W", cls: "warmup" };
     if (s.type === "drop") return { text: "D", cls: "dropset" };
     if (s.type === "failure") return { text: "F", cls: "failure" };
+    if (s.type === "restpause") return { text: "RP", cls: "restpause" };
     return { text: String(workingNum), cls: "" };
   }
 
@@ -3995,6 +4026,21 @@
     if (end === start) return null; // a lone member isn't really a superset
     const letter = "ABCDEFGH"[exIdx - start] || "•";
     return { letter, first: exIdx === start, last: exIdx === end };
+  }
+
+  // Second table row under a rest-pause set: one small input per mini-set.
+  // Last session's mini-sets (same set position) show as placeholders.
+  function renderMiniSetRow(s, ex, exIdx, setIdx, workingIdx, cols) {
+    const found = lastCompletedWorkoutFor(ex.exerciseId);
+    const prev = found ? found.exercise.sets.filter((x) => x.completed && !x.isWarmup)[workingIdx] : null;
+    const prevMinis = miniSets(prev);
+    const mini = Array.isArray(s.mini) ? s.mini : [];
+    const n = Math.max(REST_PAUSE_MINIS, mini.length);
+    const inputs = Array.from({ length: n }, (_, i) => `<input class="set-input mini-input" inputmode="numeric" type="number" step="1" min="0" data-action="set-mini" data-exidx="${exIdx}" data-setidx="${setIdx}" data-miniidx="${i}" value="${mini[i] > 0 ? mini[i] : ""}" placeholder="${prevMinis[i] || "—"}" aria-label="Mini-set ${i + 1} reps" />`).join("");
+    return `
+            <tr class="set-row mini-row ${s.completed ? "completed" : ""}">
+              <td colspan="${cols}"><div class="mini-wrap"><span class="mini-label">Mini-sets</span>${inputs}</div></td>
+            </tr>`;
   }
 
   function renderExerciseBlock(ex, exIdx, ssInfo) {
@@ -4040,7 +4086,7 @@
               <td><input class="set-input" inputmode="numeric" type="number" step="1" data-action="set-reps" data-exidx="${exIdx}" data-setidx="${setIdx}" value="${s.reps === "" ? "" : s.reps}" placeholder="—" /></td>
               ${showRpe ? `<td class="rpe-cell"><input class="set-input rpe-input" inputmode="decimal" type="number" step="0.5" min="5" max="10" data-action="set-rpe" data-exidx="${exIdx}" data-setidx="${setIdx}" value="${s.rpe == null ? "" : s.rpe}" placeholder="–" /></td>` : ""}
               <td><button class="set-check ${s.completed ? "checked" : ""}" data-action="toggle-set" data-exidx="${exIdx}" data-setidx="${setIdx}" aria-label="Mark set complete">${ICONS.check}</button></td>
-            </tr>
+            </tr>${s.type === "restpause" ? renderMiniSetRow(s, ex, exIdx, setIdx, workingNum - 1, showRpe ? 6 : 5) : ""}
           `; }).join("")}
         </table>
         <button class="icon-btn" data-action="add-set" data-exidx="${exIdx}">+ Add set</button>
@@ -4203,7 +4249,7 @@
             ${ex.sets.map((s) => {
               if (!s.isWarmup) workingNum++;
               const tl = setTypeLabel(s, workingNum);
-              return `<tr class="set-row ${s.isWarmup ? "warmup" : ""}"><td class="set-num ${tl.cls}">${tl.text}</td><td>${weightToDisplay(s.weight)}</td><td>${s.reps}</td>${showRpe ? `<td>${s.rpe == null ? "—" : s.rpe}</td>` : ""}</tr>`;
+              return `<tr class="set-row ${s.isWarmup ? "warmup" : ""}"><td class="set-num ${tl.cls}">${tl.text}</td><td>${weightToDisplay(s.weight)}</td><td>${repsLabel(s)}</td>${showRpe ? `<td>${s.rpe == null ? "—" : s.rpe}</td>` : ""}</tr>`;
             }).join("")}
           </table>
         </div>
@@ -4688,6 +4734,13 @@
       else s.reps = parseInt(t.value, 10) || 0;
       cascadeSetForward(exIdx, setIdx, s.weight, s.reps);
       saveActiveWorkout();
+    } else if (action === "set-mini") {
+      const s = state.activeWorkout.exercises[parseInt(t.dataset.exidx, 10)].sets[parseInt(t.dataset.setidx, 10)];
+      const i = parseInt(t.dataset.miniidx, 10);
+      if (!Array.isArray(s.mini)) s.mini = [];
+      while (s.mini.length <= i) s.mini.push(0);
+      s.mini[i] = Math.max(0, parseInt(t.value, 10) || 0);
+      saveActiveWorkout();
     } else if (action === "set-rpe") {
       const exIdx = parseInt(t.dataset.exidx, 10), setIdx = parseInt(t.dataset.setidx, 10);
       const s = state.activeWorkout.exercises[exIdx].sets[setIdx];
@@ -5152,7 +5205,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `just-lift-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `just-lift-backup-${localDay()}.json`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -5166,10 +5219,10 @@
       const str = String(v == null ? "" : v);
       return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
     };
-    const rows = [["date", "workout", "exercise", "muscle", "set_type", `weight_${u}`, "reps", "rpe", "est_1rm"]];
+    const rows = [["date", "workout", "exercise", "muscle", "set_type", `weight_${u}`, "reps", "rpe", "est_1rm", "mini_set_reps"]];
     const ordered = [...state.workouts].sort((a, b) => new Date(a.date) - new Date(b.date));
     for (const w of ordered) {
-      const dateStr = new Date(w.date).toISOString().slice(0, 10);
+      const dateStr = localDay(w.date);
       for (const e of w.exercises) {
         const ex = exerciseById(e.exerciseId);
         for (const s of e.sets) {
@@ -5179,6 +5232,7 @@
             type, roundClean(weightToDisplay(s.weight) || 0), s.reps || 0,
             s.rpe == null ? "" : s.rpe,
             roundClean(displayUnit() === "kg" ? lbToKg(estOneRm(s.weight || 0, s.reps || 0)) : estOneRm(s.weight || 0, s.reps || 0)),
+            miniSets(s).join("+"), // "+", not "/": spreadsheets read 4/4/3 as a date
           ]);
         }
       }
@@ -5188,7 +5242,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `just-lift-sets-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `just-lift-sets-${localDay()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -5283,7 +5337,8 @@
     if (type === "remove") ex.sets.splice(setIdx, 1);
     else if (type === "normal") { s.isWarmup = false; delete s.type; }
     else if (type === "warmup") { s.isWarmup = true; delete s.type; }
-    else { s.isWarmup = false; s.type = type; } // drop | failure
+    else { s.isWarmup = false; s.type = type; } // drop | failure | restpause
+    if (s.type !== "restpause") delete s.mini;
     saveActiveWorkout();
     closeSetTypeMenu();
     render();
