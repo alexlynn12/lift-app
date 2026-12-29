@@ -1,4 +1,4 @@
-const CACHE = "lift-v23";
+const CACHE = "lift-v24";
 const ASSETS = [
   "./",
   "./index.html",
